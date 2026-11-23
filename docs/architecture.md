@@ -399,9 +399,11 @@ Rebuilding from the log means any change to the model or its parameters applies 
 |---|---|---|---|
 | mechanism | Probe → derive step by step → predict/check | recall, discrimination, composition (disguised problems) | Committed answer; CAS for math |
 | fact | Short exposure with a hook (story, contrast) → immediate recall → spaced recall | recall only | Exact/fuzzy match against the committed answer |
-| procedure | Worked example → partly finished task → solo task, with the hint ladder (Sweller & Cooper 1985) | composition under varied conditions | Environment: tests pass, flag captured, output matches |
-| perceptual | Many varied, interleaved labeled examples with immediate feedback (Kellman & Massey 2013; Kornell & Bjork 2008) | discrimination | Labels |
-| argument | Reconstruct as numbered premises → conclusion; find the weak premise; objection; reply; steelman | composition (build or attack an argument) | Rubric + anchors; comparative judgment |
+| procedure | Worked example under named subgoals (Sweller & Cooper 1985; Catrambone 1998) → partly finished task, the last steps left to the learner first (Renkl et al. 2002) → solo task. A hint ladder for a stuck learner is our design: how much help to give or withhold is an open question (Koedinger & Aleven 2007) | composition under varied conditions | Environment: tests pass, flag captured, output matches |
+| perceptual | Many varied labeled examples with immediate feedback, interleaved once categories can be confused (Kellman & Massey 2013; Kornell & Bjork 2008; Carvalho & Goldstone 2014), the deciding feature marked on the picture (Miyatsu et al. 2019) | discrimination | Labels |
+| argument | Reconstruct as numbered premises → conclusion; find the weak premise; the learner's objection and reply before the standard ones; steelman; argue it out (Kuhn & Crowell 2011). A document is sourced before it is weighed (Wineburg 1991) | composition (build or attack an argument) | Rubric + anchors; comparative judgment |
+
+The mode decides how an idea is taught; the section's target level adds how far. `analyze` and `design` are taught in every mode by one modelled case, one shared case and one solo case, and a section closes on a delayed re-check. Both rules, the review that led to them and their sources are in `docs/learning-system.md` §13.
 
 | Alternative | For | Against |
 |---|---|---|
@@ -622,7 +624,9 @@ Mapping a verdict to an FSRS rating:
 - A composition success also counts as recall evidence for its components.
 - Review queue = nodes with R below the desired retention (0.9), ordered by:
   - load-bearing out-degree (nodes many others depend on come first);
-  - then lowest R.
+  - then lowest R;
+
+  followed by nodes that are not due, were taught on an earlier day of the learner's calendar and have no practice outcome yet (`reason: "unpractised"`; `docs/learning-system.md` §13.4).
 
 | Alternative | For | Against |
 |---|---|---|
@@ -633,6 +637,8 @@ Mapping a verdict to an FSRS rating:
 | **FSRS on outcomes, reviews as fresh problems** (chosen) | Models forgetting; reviews also train transfer | Parameters were fit on flashcards; varied problems may behave differently **[inference]**. Mitigation: refit on the learner's own log once there is enough data (FSRS supports optimizing on review history) |
 
 **Built (2026-11-14).** Every concluded practice problem appends its outcome with the rating inputs (verdict, hint rung, confidence, duration from pose to the last submission, 0 in a set) and updates every target. The next target comes from the scheduler (class order: open misconception, due, weak, undemonstrated layer, new; load-bearing first, then lowest R; a target waits a turn after use and two misses in a row park it). The retest list (misses, R3+ hints, dismissed) is kept by `practice::state`; each original is retested once, on a fresh surface, when the learner ends the session.
+
+**Changed (2026-11-24).** A node whose only evidence is teaching checks is `unpractised` (`NodeState.practised` is false until a `stream`, `set` or `exam` outcome steps it), and the scheduler's class order is now open misconception, due, unpractised, weak, undemonstrated layer, new, review. On phones the same queue drives optional practice reminders (`harness::reminders`, `crates/app/src/reminders.rs`; `docs/learning-system.md` §13.4).
 
 ### 4.14 Planning and exam mode
 
@@ -1290,6 +1296,7 @@ Not built yet:
 - **Frontend:** plain ES modules; vendored `marked`, `DOMPurify`, `KaTeX`, Prism (core + a fixed language set, loaded as classic scripts, highlighted only when a code block is finalized) and Mermaid (2.75 MB, added as a `<script>` element on the first `mermaid` block, `securityLevel: "strict"`, `htmlLabels: false`). Views are HTML documents served from the shell's `pluginview` URI scheme with their own CSP (§4.20), not `srcdoc`. Startup loads neither Mermaid nor an unused Prism language.
 - **Device-local state (built):** in the OS config dir, never in the repo: `settings.json` (incl. `registries`, `pluginFolders`, `disabledPlugins`, and `enabledPlugins`: the built-in plugins with permissions the learner consented to), `secret-store.json` (which secret backend is in use and the namespace of its items; no secret), `session-index.json`, `workspaces.json` (session → workspace path), `plugins/<id>/<sha256>/` (installed packages) and `registry-cache/<sha256(url)>.json` (cached indexes).
 - **Focus mode (built, desktop shell):** `crates/app/src/focus.rs` exposes `focus_dnd_support` and `focus_dnd(on)`, which pause desktop notifications on Linux (mako, swaync, dunst, GNOME), touch only a do-not-disturb state the app itself set, and restore it from a `focus-dnd` marker in the config dir on exit or after a crash. Full screen is the Tauri window API from the UI (`docs/ui-design.md` §7.8).
+- **Practice reminders (built 2026-11-24, phones only, never run on a device):** `harness::reminders::plan` decides when and with which words; `crates/app/src/reminders.rs` schedules at most four local notifications (ids 1–4) through `tauri-plugin-notification`, a dependency of the Android and iOS targets only, and keeps `reminders.json` (`lastFired`, `scheduled`) in the config dir. `reminder_support` is false on desktop and `reminders_sync` does nothing there.
 - **Secrets (built, `crates/harness/src/secrets.rs`):** API keys, WorkBuddy/Claude/ChatGPT sign-ins (refresh tokens included), the git token and the WebDAV password are kept in the platform's secure store through `keyring-core`: the Secret Service over D-Bus on Linux/BSD (`zbus-secret-service-keyring-store`, pure Rust, no libsecret linked), the login keychain on macOS, the data-protection keychain on iOS, Credential Manager on Windows (values over its 2560-byte limit are split into parts behind a head item and replaced atomically), and on Android SharedPreferences encrypted with an AES key held in the Android Keystore (`android-native-keyring-store`, which finds the app's Context through `ndk-context`; Tauri's runtime initialises it, so no Kotlin or JNI code is ours). Items are `<namespace>/<name>` under the service `com.pslearningharness.app`, the namespace a ULID per config dir. On the first launch the store is probed (write, read back, delete); if it works, an older `credentials.json` and the token/password in `sync.json` move into it and are removed from the files, and `secret-store.json` records `os`. **Linux without a Secret Service** (decided): the secrets stay in `secrets.json`, mode 0600, and Settings → Providers says so with a notice; each launch probes again and moves them once a keyring answers. Once the OS store has held the secrets, an unreachable store never falls back to a file: reads find nothing, writes fail with a sentence naming the store, and the notice says why. Subscription refreshes are single-flight (`Harness::refresh_lock`): a second caller waits and takes the rotated grant instead of spending a single-use refresh token again; a refreshed grant the store refuses is kept in memory for the run. Settings reads the backend through `secret_storage`.
 - **Web search (built):** `crates/research-search`, Brave Search API when `BRAVE_API_KEY` is set, otherwise Wikipedia. DuckDuckGo and Mojeek block Rust HTTP clients.
 - **Derived index:** in memory, or SQLite via `rusqlite`. Rebuildable, never synced.

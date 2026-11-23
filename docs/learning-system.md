@@ -1,6 +1,6 @@
 # Learning system: target levels, starting point, plan controls, hunts, field guide, calibration
 
-Status: **built 2026-11-07.** Written 2026-11-06 as the design; the code now exists in `crates/harness` (records, ops, tools, gates), `crates/harness/prompts` (each feature behind a template flag, all on) and `ui/`. This document is still the source of truth for behaviour. §10 records the closing review and what remains open.
+Status: **built 2026-11-07.** Written 2026-11-06 as the design; the code now exists in `crates/harness` (records, ops, tools, gates), `crates/harness/prompts` (each feature behind a template flag, all on) and `ui/`. This document is still the source of truth for behaviour. §10 records the closing review and what remains open. §13 records the review against the research of 2026-11-24 and what it changed: how `analyze` and `design` are taught, the delayed re-check, the mode prompts, the first practice after teaching with phone reminders, and marked images.
 
 ## 0. Scope: learning system, not technical architecture
 
@@ -50,8 +50,8 @@ Purpose `course` is introduced together with `levels`: the `goal_set` schema's `
 
 ## 1. Principles behind all six features
 
-1. **The learner owns *what* and *how far*; the system owns *how*.** Learners know their goals, interest, time and how deep they want to go. They're poor judges of learning methods: they prefer re-reading to testing, blocked to mixed practice, and easy material to hard (Kirschner & van Merriënboer 2013). So the learner gets controls over scope, depth, exploration and pace. Ordering, roots, teaching mode and checks stay with the planner and tutor, and the learner's choices are applied *through* them, never around them.
-2. **Choice helps when it's about things that matter to the learner.** Offering meaningful choices increases intrinsic motivation and effort (Patall, Cooper & Robinson 2008). Defaults matter too: anything preselected tends to be accepted, so learning-relevant options are never preselected against the learner's interest.
+1. **The learner owns *what* and *how far*; the system owns *how*.** Learners know their goals, interest, time and how deep they want to go. They're poor judges of learning methods: people rate massed study as more effective even after their own test showed the opposite (Kornell & Bjork 2008), and restudying raises confidence more than testing while teaching less (Roediger & Karpicke 2006). Handing learners full control of their trajectory is one of the legends Kirschner & van Merriënboer (2013) review. So the learner gets controls over scope, depth, exploration and pace. Ordering, roots, teaching mode and checks stay with the planner and tutor, and the learner's choices are applied *through* them, never around them.
+2. **Choice motivates.** Offering choices increases intrinsic motivation, effort and task performance (Patall, Cooper & Robinson 2008). The same meta-analysis found the effect on motivation *largest* for choices that don't bear on instruction, so the controls here are justified by what the learner knows (their goal, time and interest), not by a claim that weightier choices motivate more. Defaults matter too: anything preselected tends to be accepted, so learning-relevant options are never preselected against the learner's interest.
 3. **Evidence over feeling, everywhere.** Feeling that you understand isn't evidence of understanding (Deslauriers et al. 2019; Rozenblit & Keil 2002). Searching the web inflates people's estimate of their own knowledge (Fisher, Goddu & Keil 2015). Overconfident learners stop studying too early and retain less (Dunlosky & Rawson 2012). So:
    - only a passed check closes a section;
    - nothing the learner reads, finds or says about themselves counts as evidence until it's checked;
@@ -103,11 +103,13 @@ In exam mode the target per section comes from the past papers: the highest leve
 
 **Tutor:**
 - writes every check with `level` set;
-- uses checks at lower levels freely while teaching, but makes sure the exit is shown **at the target level**.
+- uses checks at lower levels freely while teaching, but makes sure the exit is shown **at the target level**;
+- teaches `analyze` and `design` as skills, whatever the section's mode: one modelled case, one shared case, one solo case (§13.1).
 
-**Gate** (code): `section_done` requires both
-1. every node in the section has a passing check (unchanged), and
-2. at least one passing check in the section at `level ≥ targetLevel`.
+**Gate** (code): `section_done` requires all of
+1. every node in the section has a passing check (unchanged);
+2. at least one passing check in the section at `level ≥ targetLevel`;
+3. one such check is a **delayed re-check**: its node has an earlier answered check and, in a section of several nodes, at least one other question was answered between the two (§13.2). A known section (§4) and a merge's revision section are exempt.
 
 **Probe:** brackets record the level reached, e.g. "uses the divider rule; can't analyze a loaded divider." The planner uses this to decide where to start each strand *and* how far each section must go.
 
@@ -260,7 +262,7 @@ When teaching reaches an `assumedKnown` section, the tutor:
 Before a section is taught, the learner may go on a **hunt**: an assignment to find things out for themselves, using the web, forums, videos, papers, people. They come back when they like, and the tutor **debriefs** what they found before teaching the section.
 
 ### Why
-- **Exploring before being taught deepens understanding when instruction follows.** Learners who first explore contrasting cases or attempt a problem, and are then taught, understand concepts better than those taught first (Schwartz & Bransford 1998; Schwartz & Martin 2004). A meta-analysis finds the "productive failure" effect real for conceptual knowledge when done with fidelity (Sinha & Kapur 2021). Explanation lands better because the learner arrives knowing what they're missing and holding their own questions (Loibl, Roll & Rummel 2017).
+- **Exploring before being taught deepens understanding when instruction follows.** Learners who first explore contrasting cases or attempt a problem, and are then taught, understand concepts better than those taught first (Schwartz & Bransford 1998; Schwartz & Martin 2004). A meta-analysis of 53 studies puts problem solving before instruction ahead of the reverse order (g = 0.36), more so when done with fidelity to productive failure, but *behind* it for learners in grades 2–5 and for domain-general skills (Sinha & Kapur 2021). The gain shows in conceptual understanding and transfer, not in procedural skill (Kapur 2014). It appears only when the task uses contrasting cases or the instruction builds on the learner's own attempts (Loibl, Roll & Rummel 2017), and the explanation lands better because the learner arrives knowing what they're missing.
 - **Curiosity improves memory,** including for material met while curious (Gruber, Gelman & Ranganath 2014). Searching to learn is its own studied activity (Vakkari 2016).
 - **Knowing a field includes knowing its people and places.** Expertise grows partly through taking part in a community of practice: its norms, its folk knowledge, who to ask (Lave & Wenger 1991). A tutor alone can't give a learner that.
 - **Breadth.** A hunt surfaces perspectives, applications and adjacent topics that a minimal route deliberately skips.
@@ -534,6 +536,8 @@ new evidence.
   (`agent.rs:341` sets the flag; `question_ask` refuses a probe or check without a level, `agent.rs:2549`; the measure schema lists `level` as required and the teach schema offers it with the rule in its description — not as required, because a `predict` carries none — `tools.rs` `question_ask`, test `goal_and_question_schemas_carry_the_learning_system_fields`; `probe_done` carries `levelReached`, `tools.rs` schema; the plan schema offers `targetLevel` on each section, `tools.rs:363`, and `check_plan` refuses an unknown one.)
 - [x] `section_done` refused without a passing check at target level; the error names the level.
   (`close_problems`, `agent.rs:2804`; `state.rs:449`; test `section_done_needs_a_passing_check_at_the_target_level`.)
+- [x] `section_done` refused until the pass at the target level is a delayed re-check (added 2026-11-24, §13.2).
+  (`close_problems` and `SessionState::section_rechecked_at`; unit test `the_target_level_check_must_be_a_delayed_recheck`; the four scripted flows that close a section now ask a second check; refused once and then met in the real-model run, §13.6.)
 - [x] Highest level per node derived from ops, not stored; Map shows "Reached · Aim".
   (`replay.rs` `record_verdict` + `node_levels` test; `ui/map.js:469`; verified in Chromium: the idea's description read "Reached: Use · Aim: Analyze".)
 - [x] No level stored on graph nodes or edges. (`knowledge.rs` has no level field.)
@@ -590,9 +594,10 @@ new evidence.
 
 ### Known gaps (not settled by this build)
 
-1. **No real-model run.** Level tagging consistency, hunt eligibility judgement, the known-section
+1. **Real-model runs are few.** Level tagging consistency, hunt eligibility judgement, the known-section
    split, the planner honouring explicit section settings, and the debrief's sorting are proven only
-   against the scripted provider and the prompts; they are model behaviour.
+   against the scripted provider and the prompts; they are model behaviour. The teach phase has had
+   one real run per changed mode (§13.6); measuring, planning and hunts have had none.
 2. **`targetLevel` is required on new sections (built 2026-11-13).** `plan_write` refuses a section
    without one, except a section that an older plan (written before levels) already held without a
    level: revising such a plan stays possible, and that section keeps having no level gate. A
@@ -667,3 +672,172 @@ Evidence over feeling, calibration
 - Dunlosky, J., & Rawson, K. A. (2012). Overconfidence produces underachievement: Inaccurate self evaluations undermine students' learning and retention. *Learning and Instruction*, 22(4). https://doi.org/10.1016/j.learninstruc.2011.08.003
 - Deslauriers, L., et al. (2019). Measuring actual learning versus feeling of learning in response to being actively engaged in the classroom. *PNAS*, 116(39). https://doi.org/10.1073/pnas.1821936116
 - Rozenblit, L., & Keil, F. (2002). The misunderstood limits of folk science: An illusion of explanatory depth. *Cognitive Science*, 26(5). https://doi.org/10.1207/s15516709cog2605_1
+- Kornell, N., & Bjork, R. A. (2008). Learning concepts and categories: Is spacing the "enemy of induction"? *Psychological Science*, 19. https://doi.org/10.1111/j.1467-9280.2008.02127.x
+- Roediger, H. L., & Karpicke, J. D. (2006). Test-enhanced learning: Taking memory tests improves long-term retention. *Psychological Science*. https://doi.org/10.1111/j.1467-9280.2006.01693.x
+
+Review, 2026-11-24 (§13). Looked up through OpenAlex by DOI; abstracts read for all, full text for Pan & Carpenter 2023, Schroeder & Kucera 2022, Cullen et al. 2018, Bastani et al. 2025 and Kestin et al. 2025. Volume and issue are left out because they were not checked.
+- Kapur 2014, productive failure in learning math — https://doi.org/10.1111/cogs.12107
+- Soderstrom & Bjork 2015, learning versus performance — https://doi.org/10.1177/1745691615569000
+- Pan & Carpenter 2023, prequestioning and pretesting effects — https://doi.org/10.1007/s10648-023-09814-5
+- Ashman, Kalyuga & Sweller 2020, problem solving or explicit instruction first — https://doi.org/10.1007/s10648-019-09500-5
+- Koedinger & Aleven 2007, the assistance dilemma — https://doi.org/10.1007/s10648-007-9049-0
+- Schroeder & Kucera 2022, refutation text meta-analysis — https://doi.org/10.1007/s10648-021-09656-z
+- Bisra et al. 2018, self-explanation meta-analysis — https://doi.org/10.1007/s10648-018-9434-x
+- Alfieri, Nokes-Malach & Schunn 2013, learning through case comparisons — https://doi.org/10.1080/00461520.2013.775712
+- Kang, McDermott & Roediger 2007, test format and feedback — https://doi.org/10.1080/09541440601056620
+- Rowland 2014, testing effect meta-analysis — https://doi.org/10.1037/a0037559
+- Latimier, Peyre & Ramus 2021, spaced retrieval practice meta-analysis — https://doi.org/10.1007/s10648-020-09572-8
+- Huelser & Metcalfe 2012, related errors help — https://doi.org/10.3758/s13421-011-0167-z
+- Grimaldi & Karpicke 2012, when retrieval attempts enhance encoding — https://doi.org/10.3758/s13421-011-0174-0
+- Pan & Rickard 2018, transfer of test-enhanced learning — https://doi.org/10.1037/bul0000151
+- Rawson & Dunlosky 2011, how much retrieval practice is enough — https://doi.org/10.1037/a0023956
+- Barbieri et al. 2023, worked examples meta-analysis — https://doi.org/10.1007/s10648-023-09745-1
+- Renkl, Atkinson, Maier & Staley 2002, fading worked examples — https://doi.org/10.1080/00220970209599510
+- Salden, Aleven, Schwonke & Renkl 2010, adaptive fading — https://doi.org/10.1007/s11251-009-9107-8
+- Kalyuga, Chandler, Tuovinen & Sweller 2001, when problem solving beats worked examples — https://doi.org/10.1037/0022-0663.93.3.579
+- Paas & van Merriënboer 1994, variability of worked examples — https://doi.org/10.1037/0022-0663.86.1.122
+- Catrambone 1998, the subgoal learning model — https://doi.org/10.1037/0096-3445.127.4.355
+- Große & Renkl 2007, finding and fixing errors in worked examples — https://doi.org/10.1016/j.learninstruc.2007.09.008
+- Brunmair & Richter 2019, interleaving meta-analysis — https://doi.org/10.1037/bul0000209
+- Kang & Pashler 2012, spacing and discriminative contrast — https://doi.org/10.1002/acp.1801
+- Pashler & Mozer 2013, when fading helps perceptual category learning — https://doi.org/10.1037/a0031679
+- Maddox, Ashby & Bohil 2003, delayed feedback in category learning — https://doi.org/10.1037/0278-7393.29.4.650
+- Miyatsu, Gouravajhala, Nosofsky & McDaniel 2019, feature highlighting — https://doi.org/10.1037/xlm0000538
+- Carvalho & Goldstone 2014, category structure and interleaving — https://doi.org/10.3758/s13421-013-0371-0
+- Cullen, Fan, van der Brugge & Elga 2018, argument visualization field study — https://doi.org/10.1038/s41539-018-0038-5
+- Lord, Lepper & Preston 1984, considering the opposite — https://doi.org/10.1037/0022-3514.47.6.1231
+- Abrami et al. 2015, teaching critical thinking meta-analysis — https://doi.org/10.3102/0034654314551063
+- Kuhn & Crowell 2011, dialogic argumentation — https://doi.org/10.1177/0956797611402512
+- Nussbaum & Schraw 2007, argument–counterargument integration — https://doi.org/10.3200/JEXE.76.1.59-92
+- Reisman 2012, Reading Like a Historian — https://doi.org/10.1080/07370008.2011.634081
+- Nievelstein, van Gog, van Dijck & Boshuizen 2013, worked examples in legal reasoning — https://doi.org/10.1016/j.cedpsych.2012.12.004
+- Rourke & Sweller 2009, worked examples with ill-defined problems — https://doi.org/10.1016/j.learninstruc.2008.03.006
+- Kyun, Kalyuga & Sweller 2013, worked examples in essay writing — https://doi.org/10.1080/00220973.2012.727884
+- Costa, Miranda & Melo 2021, 4C/ID meta-analysis — https://doi.org/10.1007/s10984-021-09373-y
+- Endres, Carpenter & Renkl 2024, constructive retrieval — https://doi.org/10.1016/j.learninstruc.2024.101974
+- Van der Kleij, Feskens & Eggen 2015, feedback in computer-based learning — https://doi.org/10.3102/0034654314564881
+- Jönsson & Svingby 2007, scoring rubrics — https://doi.org/10.1016/j.edurev.2007.05.002
+- Bastani et al. 2025, generative AI without guardrails — https://doi.org/10.1073/pnas.2422633122
+- Kestin et al. 2025, AI tutoring versus active learning — https://doi.org/10.1038/s41598-025-97652-6
+
+---
+
+## 13. Review against the research (2026-11-24)
+
+The teaching methods were checked against 35 of the sources this document and `architecture.md` cite and about 80 more, mostly meta-analyses. Most of it rests on abstracts. This section records what the review changed and why; the corrected citations are in §1 and §5.
+
+### 13.1 Analyze and Design are taught, not only checked
+
+**Before.** A target level changed which checks a section needed and nothing about how it was taught. At depth `deep`, a learner was taught in the section's mode and then met an analyze or design check cold.
+
+**Now.** `tutor/phases/teach.md` ("Teaching `analyze` and `design`") adds three moves before the target-level check, in every mode: the tutor models one analysis or design and gives the reason for each decision; a second case arrives with its opening done and the learner finishes it (tagged one level below the target); a third case is all theirs. A move the learner already performs is skipped.
+
+**Why.**
+- Worked examples keep helping in less structured tasks: legal reasoning, for advanced students as well as novices (Nievelstein et al. 2013); recognising designers' styles (Rourke & Sweller 2009); essay writing, more so the less the learner knows (Kyun, Kalyuga & Sweller 2013).
+- Programmes built on whole tasks with support that fades (the 4C/ID model) show d = 0.79 on performance (Costa, Miranda & Melo 2021).
+- For routine tasks, examples stop helping once the learner has experience (Kalyuga et al. 2001), which is why a move can be skipped. In the legal-reasoning study that reversal did not appear, which is why the modelled case is not skipped merely because the learner knows the facts.
+
+Open checks at these levels are graded against criteria written in `answer` before asking, with one passing answer and one near-miss; the coach commits the same two anchors with a design rubric. Rubrics score more reliably when they are analytic, topic-specific and come with exemplars (Jönsson & Svingby 2007).
+
+### 13.2 The exit check is a delayed re-check
+
+**Before.** Every mode except fact asked its check in the same turn as the explanation, and `section_done` rested on those checks.
+
+**Why that is weak.** Performance right after instruction is an unreliable sign of learning (Soderstrom & Bjork 2015). In Roediger & Karpicke (2006), restudying beat testing at 5 minutes and lost at 2 days and 1 week: what is measured at once and what lasts can point in opposite directions.
+
+**Now** (gate 3 in §2). The passing check at the target level must be a re-check: a fresh question on an idea that already has an answered check, with at least one other question answered in between when the section has several ideas. In a one-idea section the second check of the idea is enough, because there is nothing to put in between. `SessionState::section_rechecked_at` reads the order questions were answered in (`answered_order`, set at replay; a question set aside has no place). The refusal tells the tutor what to ask next.
+
+**Exempt:** a known section (nothing was taught, so nothing is fresh) and a merge's revision section (its ideas were taught in other sessions).
+
+**Cost:** about one extra question per section.
+
+| Alternative | For | Against |
+|---|---|---|
+| A prompt rule only | No code | In Kestin et al. (2025) a system prompt alone could not hold a sequence; every other exit rule here is a gate |
+| A time delay (minutes since the idea's first check) | Closer to the studies | Punishes fast learners and rewards idling; turn order is what the tutor controls |
+| Leave it to later practice | Simple; practice is where retention is built | The section gate decides what the next section builds on, within the same sitting |
+| **A re-check with another question in between** (chosen) | Cheap, enforceable, uses what the op log already holds | One question between two checks is a short delay; practice (§13.4) carries the rest |
+
+### 13.3 Changes inside the modes
+
+| Mode | Change | Why |
+|---|---|---|
+| mechanism | Two small cases side by side before the general rule; the rule stated after the learner says what they share | Case comparison d = 0.50, larger when learners look for similarities and the principle comes after (Alfieri et al. 2013) |
+| procedure | The worked example groups its actions under subgoals named by what they achieve | Labelled subgoals improved solving of novel problems; abstract labels more than surface ones (Catrambone 1998) |
+| perceptual | The deciding feature is marked on the picture, not described under it (§13.5) | Captions did not help; the same words attached to the image region did (Miyatsu et al. 2019) |
+| perceptual | "Never several of one category in a row" now applies to categories that can be confused; a short run is allowed at the very start for obviously different ones | Interleaving helps most when categories are similar (Brunmair & Richter 2019); blocking was better for low-similarity categories (Carvalho & Goldstone 2014) |
+| argument | The learner writes the objection and the reply before the tutor gives the standard ones; then the tutor argues the other side for a few exchanges | Dialogue beat essay practice for argument skill (Kuhn & Crowell 2011); dialogue is a named moderator in Abrami et al. (2015) |
+| argument | A document is sourced before it is weighed: who, when, for whom, what the author could know, whether an independent source agrees | Historians and students differ in how they evaluate documents (Wineburg 1991); a document-based curriculum improved historical thinking (Reisman 2012) |
+| argument | The criteria for an open answer are stated in the prompt | Stating criteria gave better-integrated arguments (Nussbaum & Schraw 2007) |
+| all (`explain` checks) | A strong check asks for the learner's own example | Self-generated examples improved comprehension; provided ones did not (Endres, Carpenter & Renkl 2024) |
+
+**Checked and left as they were:** predict then resolve (Richland et al. 2009; refutation text g = 0.41, 0.28 after bias adjustment, Schroeder & Kucera 2022); building the explanation on the learner's attempt (Loibl et al. 2017); small checkable steps (self-explanation g = 0.55, Bisra et al. 2018); `expository` for steps beyond cold reasoning (Ashman et al. 2020); free recall with feedback (Kang et al. 2007; Rowland 2014); no prediction for arbitrary facts (Huelser & Metcalfe 2012; Grimaldi & Karpicke 2012); testing both directions (Pan & Rickard 2018); worked example → completion → solo, with the last steps left to the learner first (Renkl et al. 2002) and fading by success (Salden et al. 2010); error-finding last (Große & Renkl 2007); contrast pairs (Kang & Pashler 2012); easy to hard (Pashler & Mozer 2013); immediate feedback in drills (Maddox et al. 2003); argument mapping with feedback (Cullen et al. 2018, not randomised); the steelman (Lord et al. 1984).
+
+### 13.4 First practice after teaching, and reminders
+
+**Before.** Home's "Due for review" block listed only ideas whose estimated recall had fallen below 0.9. An idea taught yesterday and never practised stayed out of sight until it decayed, although its only evidence was a check passed moments after its explanation (§13.2).
+
+**Now.**
+- `NodeState.practised` is derived from the outcome log: true once a `stream`, `set` or `exam` outcome stepped the node. Teaching checks and predictions don't count.
+- The review queue lists due ideas first, in the old order, then ideas that are not due, were never practised, and whose last graded answer falls on an earlier day of the learner's calendar (`reason: "unpractised"`; the UI sends its UTC offset).
+- The scheduler ranks such ideas right after due ones: misconception, due, unpractised, weak, layer, new, review. So Home's Practise button serves what the block lists.
+- **Next day, not at once.** A finished session already offers "Practise these ideas" (`ui-design.md` §7.9). The block waits a day because the gap is what makes the first practice count: spaced beats massed retrieval practice by g = 0.74 (Latimier et al. 2021), and across sessions it is the relearning, more than how often an item was recalled the first time, that carries retention (Rawson & Dunlosky 2011).
+
+**Reminders (phones only).** Settings → Learning → Reminders has a level from 0 to 3 and a time of day (default 18:00):
+
+| Level | Word | Reminders are at least |
+|---|---|---|
+| 0 (default) | Off | never sent |
+| 1 | Weekly | 7 days apart |
+| 2 | Every few days | 3 days apart |
+| 3 | Daily | 1 day apart |
+
+- A reminder is planned only for a moment at which Home's block would list something, and its text is the block's sentence at that moment ("3 ideas are due: …").
+- The plan is made by `harness::reminders::plan`, a pure function of the learner model, the level, the time and the clock. The shell (`crates/app/src/reminders.rs`) cancels the pending reminders and schedules the new plan whenever the setting changes, Home is shown, or the app goes to the background.
+- A plan holds at most four reminders. After four ignored ones the app stays quiet until it is opened again.
+- The device keeps `reminders.json` (when the last one fired, what is scheduled) next to `settings.json`. It is never synced: each phone reminds for itself.
+- Nothing on desktop: the row is hidden, the command does nothing, and the notification plugin is a dependency of the Android and iOS targets only.
+
+**Why off by default and spaced, not louder.** The UI is built to stay out of the way (`ui-design.md` §2.9, §4); a reminder is the one thing the app does unasked, so the learner sets how often.
+
+**Not verified:** the phone code has never been compiled or run, because there is no Android or iOS build on the development machine yet. The planner and the record of what fired are unit-tested.
+
+### 13.5 The deciding feature is marked on the picture
+
+**Before.** After a drill the tutor named the deciding feature in a sentence. It could do no better: drill images went only to the learner's screen, so the model never saw them.
+
+**Why change it.** In a study of learning rock categories, a feature description placed under the image as a caption did not improve learning; the same description tied to the relevant part of the image did, on new examples and after two days (Miyatsu et al. 2019). Showing two examples side by side works as well as interleaving them (Kang & Pashler 2012).
+
+**Now** (`image-set`, `docs/plugins.md` §12). A third tool, `image_set_show`, in two steps:
+1. **Look.** The tutor names one or two images from the drill's results. Only the model receives them, small, with a grid of sixteen named cells (A1–D4) drawn on each. Nothing is shown to the learner.
+2. **Show.** The tutor calls again with the cells that cover the feature and a note of at most 40 characters. The learner sees each image under its label with those cells outlined and the note on the outline; two images stand side by side.
+
+- The drill's graded items now carry each image's label and file name, which is how the tutor names the image the learner got wrong. Nothing is added to what the learner's drill view receives before answering.
+- A model that can't see images is refused both steps and told to show the pair unmarked and say where to look.
+- A look costs context (one or two 512-pixel images), which is why it happens on request, for a missed item or a confused pair, not for every item.
+- The mode prompt (`tutor/modes/perceptual.md`) says what to do; the plugin's fragment says how.
+
+### 13.6 Real-model run (2026-11-24)
+
+One teach session per changed mode against the configured Tutor model (`claude-sonnet-5-5`), with the measuring and planning phases scripted and a person answering as the learner. This shows the prompts and gates do what they say with one model on one topic each. It says nothing about whether anyone learns more.
+
+| Mode, target | What the tutor did |
+|---|---|
+| mechanism, `analyze` (dividers and loading, two ideas) | Predict, explain, check for each idea. Then it said the section's target is diagnosis and modelled one before asking the learner to do one alone. It skipped the shared case. `section_done` was refused once by the re-check gate; it then asked a fresh `analyze` question on the first idea and the section closed. |
+| procedure, `use` (count words in Python) | A worked example under three named subgoals, a task with the middle part missing, a solo program, then a program with a bug to explain. |
+| argument, `analyze` (Singer's drowning child) | Stated the criteria in the prompt and wrote a passing answer and a near-miss in `answer`. Asked for the learner's strongest objection before giving the standard one, then modelled the analysis of that objection and handed the next one to the learner. The run stopped before the argue-it-out step. |
+| perceptual, `use` (Doric and Ionic capitals, ten photos) | Ran a drill. For the one missed photo it looked, then showed the photo under its label with both capitals outlined and noted. The outlines sat on the capitals. |
+
+**Seen in these runs and not fixed here:**
+- The tutor did not ask the re-check on its own; it called `section_done`, was refused, and then complied. The gate is what makes the rule hold.
+- One explanation corrected itself in mid-sentence ("let me state it exactly"), and two committed `answer` fields contain a false start. `shared/questions.md` already forbids both.
+- One message named "the field brief", a working word the learner never saw.
+- The marked figure was made but not placed in the message; the app appends an unplaced figure after the turn's message.
+
+### 13.7 Checked and left open
+
+- **The fact mode's bar is one delayed correct recall.** Rawson & Dunlosky (2011) recommend three correct recalls in the first session and three spaced relearning sessions, and found the first-session bar matters less once relearning happens. The bar stays; §13.4 is what gets the relearning started.
+- **The hint ladder has no direct support.** How much help to give or withhold is an open question (Koedinger & Aleven 2007).
+- **A prediction mostly helps what it asked about.** For other material in the same lesson the benefit is inconsistent, and it is smaller than the benefit of a question after teaching (Pan & Carpenter 2023). The prompt already aims each prediction at the step's own problem.
+- **Level tagging** (§11, risk 1) is still untested beyond the runs above.
+- **Two studies of LLM tutors.** Plain GPT-4 access during practice cut later unassisted exam scores by 17%; a tutor told to give hints and given teacher-written solutions removed the harm and showed no gain (Bastani et al. 2025). A tutor built on active-learning practices, given instructor-written step-by-step solutions, with the app rather than the prompt walking through each part in order, beat an active-learning class over two lessons; retention was not measured (Kestin et al. 2025). Both designs that worked commit the answer before the learner sees anything, and Kestin's enforces the sequence in code, as this harness does.
