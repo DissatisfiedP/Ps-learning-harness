@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "setId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "images": {
+      "type": "array",
+      "description": "One image, or two to show side by side.",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The image's label in the set."
+          },
+          "image": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The image's name under that label, as a graded drill item's `images` gives it."
+          },
+          "marks": {
+            "type": "array",
+            "description": "Regions to outline for the learner. Only after a look at this image; never with `look`.",
+            "maxItems": 3,
+            "items": {
+              "type": "object",
+              "properties": {
+                "cells": {
+                  "type": "array",
+                  "description": "Grid cells that cover the feature, column A-D then row 1-4. Their bounding box is outlined.",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-D][1-4]$"
+                  },
+                  "minItems": 1,
+                  "maxItems": 16
+                },
+                "note": {
+                  "type": "string",
+                  "description": "Names the feature; drawn by the outline.",
+                  "maxLength": 40
+                }
+              },
+              "required": [
+                "cells"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "label",
+          "image"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "look": {
+      "type": "boolean",
+      "description": "true: only you get the image(s), with the cell grid drawn over them; nothing is shown to the learner."
+    },
+    "caption": {
+      "type": "string",
+      "description": "One line under the figure. Not shown with `look`.",
+      "maxLength": 120
+    }
+  },
+  "required": [
+    "setId",
+    "images"
+  ],
+  "additionalProperties": false
+}

@@ -780,7 +780,8 @@ pub(crate) fn conversation(ops: &[Op]) -> Vec<Message> {
 /// image, a drawing with an answer) was read when it mattered, and would be
 /// paid for again in every later request, so it replays as a line that says
 /// it was there. Pictures from before the first section, and from a section
-/// still open, are sent.
+/// still open, are sent. Set images the tutor looked at follow the same rule
+/// (`image_set::look_blocks`).
 pub(crate) fn conversation_with(
     ops: &[Op],
     repo: Option<&Path>,
@@ -789,6 +790,7 @@ pub(crate) fn conversation_with(
     finished: &[String],
 ) -> Vec<Message> {
     use crate::attachments::{NO_VISION, SECTION_DONE};
+    use crate::plugins::native::image_set;
     let pending = replay_pending(ops);
     let (summary, tail) = after_cut(ops);
     // The section an op was written in is the one the last phase op named.
@@ -902,6 +904,10 @@ pub(crate) fn conversation_with(
                             withheld(section),
                             &r.content,
                         ));
+                    } else if t.name == image_set::SHOW_TOOL && !r.is_error {
+                        // A look at set images: the pictures follow the
+                        // result under the same two rules as a drawing.
+                        b.defer(image_set::look_blocks(repo, withheld(section), &r.content));
                     }
                 }
             },

@@ -49,7 +49,7 @@ function artifact(n, pluginId, tool, data) {
   };
 }
 
-const PLUGIN_OF = { circuit_draw: 'circuit', sketch_draw: 'sketch', faulty_show: 'faulty' };
+const PLUGIN_OF = { circuit_draw: 'circuit', sketch_draw: 'sketch', faulty_show: 'faulty', ipc_probe_show: 'ipc-probe' };
 
 function tool(callId, name, args, n) {
   return [
@@ -71,6 +71,9 @@ async function placement() {
     ...tool('k1', 'sketch_draw', {}, 3),
     // An empty Luau list, as the core stores it.
     ...tool('f1', 'faulty_show', { warnings: {} }, 4),
+    // A static figure from a plugin that has a view (the probe's starts
+    // with any data): it must stay its SVG.
+    ...tool('p1', 'ipc_probe_show', { static: true }, 5),
     {
       op: 'message', opId: 'm3', at, role: 'assistant',
       content: 'With R2 = 1 kΩ the divider ![Divider with R2 = 1 kΩ](artifact:A1) gives 3 V at Vout, a quarter of the supply.',

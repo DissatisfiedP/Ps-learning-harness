@@ -926,6 +926,7 @@ LH_TEST_LISTEN="$port" LH_TEST_PIDFILE="$LAB_ROOT/httpd.pid" '@EXE@' --exact plu
         PluginContext {
             session_id: session.into(),
             platform: "desktop".into(),
+            vision: true,
         }
     }
 

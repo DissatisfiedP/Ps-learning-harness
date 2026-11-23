@@ -689,3 +689,280 @@ async fn the_mobile_rule_keeps_desktop_only_natives_off_the_phone() {
     assert!(!p.load_session(&planned).unwrap().summary.read_only);
     assert!(script.unexpected.lock().unwrap().is_empty());
 }
+
+/// A set image: one flat colour.
+fn flat_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// The pictures in a chat request: each data URL with the index of the
+/// message it is in.
+fn pictures(body: &Value) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    for (i, message) in body["messages"].as_array().unwrap().iter().enumerate() {
+        for part in message["content"].as_array().into_iter().flatten() {
+            if part["type"] == "image_url" {
+                let url = part["image_url"]["url"].as_str().unwrap_or_default();
+                out.push((i, url.to_owned()));
+            }
+        }
+    }
+    out
+}
+
+/// Perceptual feedback end to end (docs/plugins.md §12, `image-set`): a
+/// drill whose figure gives nothing away, a graded item that names the
+/// image the learner missed, the tutor's look at it (the gridded picture
+/// follows the tool result, once per request), and the figure the learner
+/// gets with the feature outlined on the picture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missed_drill_image_is_looked_at_and_shown_with_the_feature_marked() {
+    use base64::Engine as _;
+    let script = Arc::new(Script::default());
+    let release = Arc::new(Semaphore::new(0));
+    let base = serve(Arc::clone(&script), Arc::clone(&release)).await;
+    let (repo, config) = temp_dirs("native-image-marks");
+    let h = harness(&repo, &config, &base).await;
+    let s = &*script;
+    // File names spell the label, as a learner's folders usually do.
+    for (label, rgb) in [
+        ("corvus-crow", [40, 40, 40]),
+        ("corvus-raven", [70, 70, 110]),
+    ] {
+        let dir = repo.join("image-sets/birds").join(label);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..2 {
+            std::fs::write(
+                dir.join(format!("{label}-{i}.png")),
+                flat_png(640, 480, rgb),
+            )
+            .unwrap();
+        }
+    }
+    h.set_plugin_enabled("image-set", true).unwrap();
+    let id = session_awaiting_approval(
+        &h,
+        s,
+        &release,
+        vec![Reply::Calls(
+            "",
+            vec![("w1", "plan_write", plan_args(&["image-set"]))],
+        )],
+    )
+    .await;
+
+    // The drill, then the question on its figure, with the key copied from
+    // the drill's result.
+    s.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![(
+                "d1",
+                "image_set_drill",
+                json!({ "setId": "birds", "n": 2, "format": "classify", "interleave": true }),
+            )],
+        ),
+    );
+    s.push(
+        "tutor",
+        Reply::Dynamic(Arc::new(|body: &Value| {
+            let drill = tool_message(body, "d1").unwrap();
+            let line = |prefix: &str| {
+                drill
+                    .lines()
+                    .find_map(|l| l.strip_prefix(prefix))
+                    .unwrap()
+                    .to_owned()
+            };
+            let target: Value = serde_json::from_str(&line("target: ")).unwrap();
+            let figure = line("artifact: ")
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .to_owned();
+            (
+                String::new(),
+                vec![(
+                    "q1".to_owned(),
+                    "question_ask".to_owned(),
+                    json!({ "role": "check", "level": "use", "nodeId": NODE, "format": "free",
+                        "prompt": "Which bird is each?", "answer": "the drill's key",
+                        "view": { "artifactId": figure, "task": "Pick the label for each image.",
+                            "target": target } }),
+                )],
+            )
+        })),
+    );
+    h.approve(&id, vec![]).await.unwrap();
+    assert_eq!(
+        h.session_state(&id).unwrap().pending_call.unwrap().call_id,
+        "q1",
+        "unexpected: {:?}",
+        s.unexpected.lock().unwrap()
+    );
+
+    // Before the learner answers, the figure says nothing about the
+    // answers: no label on an image, no file name.
+    let made = artifacts(&h, &id);
+    assert_eq!(made.len(), 1);
+    let before = format!("{} {}", made[0]["data"]["items"], made[0]["fallbackSvg"]);
+    assert!(
+        !before.contains("corvus-") && !before.contains(".png"),
+        "the drill figure gives its answers away"
+    );
+    assert_eq!(
+        made[0]["data"]["choices"],
+        json!(["corvus-crow", "corvus-raven"])
+    );
+
+    // The learner takes the first image for the other bird. The tutor reads
+    // which image that was from the graded item and looks at it, then shows
+    // it with the cells it chose.
+    let asked = tool_ops(&h, &id, "question_ask");
+    let target = &asked[0]["args"]["view"]["target"];
+    let truth = target["key"][0].as_str().unwrap();
+    let missed = target["images"][0][0].as_str().unwrap();
+    let other = if truth == "corvus-crow" {
+        "corvus-raven"
+    } else {
+        "corvus-crow"
+    };
+    s.push(
+        "tutor",
+        Reply::Dynamic(Arc::new(|body: &Value| {
+            let graded: Value = serde_json::from_str(&tool_message(body, "q1").unwrap()).unwrap();
+            let items = graded["view"]["items"].as_array().unwrap();
+            let item = items.iter().find(|i| i["correct"] == false).unwrap();
+            (
+                String::new(),
+                vec![(
+                    "k1".to_owned(),
+                    "image_set_show".to_owned(),
+                    json!({ "setId": "birds", "images": item["images"], "look": true }),
+                )],
+            )
+        })),
+    );
+    s.push(
+        "tutor",
+        Reply::Dynamic(Arc::new(|body: &Value| {
+            let looked = tool_message(body, "k1").unwrap();
+            let line = looked
+                .lines()
+                .find_map(|l| l.strip_prefix("looked at: "))
+                .unwrap();
+            let mut again: Value = serde_json::from_str(line).unwrap();
+            again["images"][0]["marks"] = json!([{ "cells": ["B2", "C2"], "note": "heavy bill" }]);
+            (
+                String::new(),
+                vec![("m1".to_owned(), "image_set_show".to_owned(), again)],
+            )
+        })),
+    );
+    s.push("tutor", Reply::Text("Look at the outlined bill."));
+    h.answer(
+        &id,
+        "q1",
+        json!({ "answer": { "answers": [other, target["key"][1]] } }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        script.unexpected.lock().unwrap().is_empty(),
+        "{:?}",
+        script.unexpected.lock().unwrap()
+    );
+    let shows = results(&h, &id, "image_set_show");
+    assert_eq!(shows.len(), 2, "{shows:?}");
+    assert!(
+        !shows[0].1 && shows[0].0.contains("columns A–D"),
+        "{}",
+        shows[0].0
+    );
+    let ready = format!("Figure ready: `{truth}` {missed}, under its label, 1 feature outlined.");
+    assert!(
+        !shows[1].1 && shows[1].0.starts_with(&ready),
+        "{}",
+        shows[1].0
+    );
+
+    // No picture goes to the model until it asks. From the look on, each
+    // request carries that one picture, right after the look's result.
+    let requests = s.requests_of("tutor");
+    let (asked_to_look, earlier): (Vec<&Value>, Vec<&Value>) = requests
+        .iter()
+        .partition(|r| tool_message(r, "k1").is_some());
+    assert!(earlier.iter().all(|r| pictures(r).is_empty()));
+    assert_eq!(asked_to_look.len(), 2, "the show and the closing reply");
+    for request in &asked_to_look {
+        let seen = pictures(request);
+        assert_eq!(seen.len(), 1, "one image was looked at");
+        let messages = request["messages"].as_array().unwrap();
+        let at = seen[0].0;
+        assert_eq!(messages[at]["role"], "user");
+        assert_eq!(messages[at - 1]["tool_call_id"], "k1", "{messages:?}");
+        let said = messages[at]["content"][0]["text"].as_str().unwrap();
+        assert!(said.contains(missed) && said.contains("grid"), "{said}");
+    }
+    // It is the small gridded copy, not the file.
+    let url = &pictures(asked_to_look[0])[0].1;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(
+            url.strip_prefix("data:image/jpeg;base64,")
+                .expect("a JPEG data URL"),
+        )
+        .unwrap();
+    let picture = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((picture.width(), picture.height()), (512, 384));
+
+    // The learner's figure: the image under the set's label, the cells
+    // outlined on the picture, the note by the outline. 640×480 shown alone
+    // is 320×240 at (98, 36), so B2 with C2 is its middle half across and
+    // its second quarter down.
+    let made = artifacts(&h, &id);
+    assert_eq!(made.len(), 2);
+    let figure = &made[1];
+    assert_eq!(figure["tool"], "image_set_show");
+    assert_eq!(figure["data"]["static"], true);
+    let svg = figure["fallbackSvg"].as_str().unwrap();
+    assert_eq!(svg.matches("<image ").count(), 1);
+    assert!(
+        svg.contains(&format!(">{truth}</text>")),
+        "the set's label is not on the figure"
+    );
+    assert!(
+        svg.contains(r#"<rect x="178.0" y="96.0" width="160.0" height="60.0" fill="none""#),
+        "no outline over B2–C2"
+    );
+    assert!(svg.contains(">heavy bill</text>"), "the note");
+
+    // That figure is only a picture: the drill view can't draw it, so it
+    // can't be the answer surface of a question.
+    let shown = figure["artifactId"].as_str().unwrap();
+    s.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![(
+                "q2",
+                "question_ask",
+                json!({ "role": "check", "level": "use", "nodeId": NODE, "format": "free",
+                    "prompt": "And this one?", "answer": "raven",
+                    "view": { "artifactId": shown, "task": "Pick the label.", "target": {} } }),
+            )],
+        ),
+    );
+    s.push("tutor", Reply::Text("In words, then."));
+    h.send_learner_message(&id, "ok").await.unwrap();
+    let refused = results(&h, &id, "question_ask")
+        .into_iter()
+        .find(|r| r.1)
+        .expect("the question on the static figure is refused");
+    assert!(refused.0.contains("static figure"), "{}", refused.0);
+    assert!(h.session_state(&id).unwrap().pending_call.is_none());
+    assert!(script.unexpected.lock().unwrap().is_empty());
+}

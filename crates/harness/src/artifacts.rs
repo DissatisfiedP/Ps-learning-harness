@@ -13,6 +13,17 @@ use crate::Error;
 /// Largest fallback SVG accepted from a plugin.
 pub const MAX_SVG_BYTES: usize = 256 * 1024;
 
+/// Artifact `data` key a tool sets to `true` when its figure is only its
+/// SVG. A plugin has one view for all its artifacts; this keeps a figure the
+/// view can't draw on the fallback (`ui/artifacts.js`) and out of answer
+/// mode (`question_ask`'s `view`).
+pub const STATIC: &str = "static";
+
+/// Whether an artifact's `data` marks it [`STATIC`].
+pub fn is_static(data: &serde_json::Value) -> bool {
+    data.get(STATIC).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 const BANNED: &[&str] = &[
     "script",
     "foreignobject",

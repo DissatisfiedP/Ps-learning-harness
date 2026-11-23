@@ -814,6 +814,7 @@ mod tests {
         PluginContext {
             session_id: "S1".into(),
             platform: "desktop".into(),
+            vision: true,
         }
     }
 
@@ -927,6 +928,7 @@ mod tests {
         let other = PluginContext {
             session_id: "S2".into(),
             platform: "desktop".into(),
+            vision: true,
         };
         let out = Arc::clone(&repl)
             .call(

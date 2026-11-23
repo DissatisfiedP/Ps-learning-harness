@@ -319,6 +319,7 @@ mod tests {
         let ctx = PluginContext {
             session_id: "s".into(),
             platform: "desktop".into(),
+            vision: true,
         };
         let out = Arc::clone(&cas)
             .call(

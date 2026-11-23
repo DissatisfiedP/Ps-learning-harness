@@ -4,7 +4,9 @@
 // renderer turns it into a `<span data-artifact="<id>" data-alt="…">` slot.
 // Here a slot becomes a `<figure>`: the interactive view when its plugin is
 // installed, otherwise the stored fallback SVG (sanitized with DOMPurify's
-// SVG profile). An id with no artifact op renders as bracketed alt text.
+// SVG profile). A figure whose data says `static: true` is only its SVG and
+// never opens the view. An id with no artifact op renders as bracketed alt
+// text.
 
 import DOMPurify from './vendor/purify.es.mjs';
 import { getPlugin } from './pluginstore.js';
@@ -85,7 +87,9 @@ export function artifactFigure(op, alt, ctx = {}) {
   // A plugin that doesn't list this device's platform (a desktop-only one on
   // a phone) keeps the fallback, so its answer views stay unanswerable here.
   const canView = plugin && plugin.enabled !== false && plugin.hasView && plugin.onPlatform !== false;
-  if (!canView) return figure;
+  // One view serves all of a plugin's figures; a static figure (the core's
+  // `artifacts::STATIC`, e.g. image-set's marked images) isn't one it draws.
+  if (!canView || op.data?.static === true) return figure;
 
   const fallback = [...figure.childNodes];
   createViewHost({

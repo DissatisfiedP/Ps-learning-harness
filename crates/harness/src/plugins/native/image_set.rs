@@ -17,20 +17,37 @@
 //! key goes back as `target` text for the tutor only (with a checksum, so a
 //! miscopied target is refused); the `data` the view gets has no labels.
 //! `grade` scores the view's `{ answers }` against the target and returns
-//! per-item results plus the confusion pairs.
+//! per-item results plus the confusion pairs. Each item names its images
+//! (`{ label, image }`, the file's name in its label folder) from the
+//! target's `images`, so the tutor can point at the exact one that was
+//! missed; file names usually spell the label, so they travel with the key
+//! and never in the view's `data`.
+//!
+//! **Show.** `image_set_show` puts one image, or two side by side, in front
+//! of the learner with its label and the deciding feature outlined on the
+//! picture (a description tied to its place in the image teaches; the same
+//! words as a caption don't: Miyatsu, Gouravajhala, Nosofsky & McDaniel
+//! 2019, doi:10.1037/xlm0000538). To place an outline the tutor must see
+//! the image, so the same tool called with `look: true` sends it the image
+//! instead: downscaled, with a lettered 4×4 grid drawn over it, as an image
+//! block after the tool result ([`look_blocks`], called from
+//! `replay::conversation_with`). Marks name grid cells. The figure is a
+//! static SVG; its `data` is marked `artifacts::STATIC` so the drill view
+//! is not opened for it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::{blocking, done, fail, ready, NativeEnv, NativePackage};
+use crate::attachments::NO_VISION;
 use crate::plugins::{ArtifactPayload, Plugin, PluginContext, PluginManifest, ToolFuture};
-use providers::ToolSpec;
+use providers::{ContentBlock, ToolSpec};
 
 /// Folder under the data repo holding the sets.
 pub const ROOT: &str = "image-sets";
@@ -495,6 +512,14 @@ pub(crate) fn encode_fit(bytes: &[u8], mime: &str, budget: usize) -> Result<Stri
     Err("the image can't be shrunk enough to show here".into())
 }
 
+/// An image's name in its label folder: how graded items and
+/// `image_set_show` refer to it. ([`entries`] only lists UTF-8 names.)
+fn file_name(path: &Path) -> &str {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+}
+
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -615,14 +640,27 @@ pub fn build_drill(
         .map(|i| i.images.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>())
         .collect::<Vec<_>>());
     let check = target_check(format.as_str(), &key, &labels);
-    let target = json!({ "format": format.as_str(), "key": key, "labels": labels, "check": check });
+    // Outside `check` on purpose: a miscopied file name only makes a later
+    // `image_set_show` say the image is unknown, and must not turn answers
+    // the learner already gave into an ungradable drill.
+    let images = json!(items
+        .iter()
+        .map(|i| i
+            .images
+            .iter()
+            .map(|(_, p)| file_name(p))
+            .collect::<Vec<_>>())
+        .collect::<Vec<_>>());
+    let target = json!({ "format": format.as_str(), "key": key, "labels": labels, "images": images, "check": check });
     Ok(Drill { data, target })
 }
 
 /// Score `{ answers: [...] }` from the view against a drill `target`.
 ///
 /// Returns `{ correct, score, total, detail, items: [{ item, expected,
-/// given, correct }], confusions: [{ expected, given, count }] }`. A
+/// given, correct, images? }], confusions: [{ expected, given, count }] }`.
+/// An item's `images` is `[{ label, image }]`, what `image_set_show` takes,
+/// present when the target carries `images`. A
 /// confusion is a label taken for another: in `classify` the given label for
 /// the true one; in `same-or-different` a "same" on a different pair (both
 /// labels); in `odd-one-out` the label of the image picked for the true odd
@@ -646,6 +684,10 @@ pub fn grade(answer: &Value, target: &Value) -> Result<Value, String> {
         .as_array()
         .filter(|l| l.len() == key.len())
         .ok_or("the target's `labels` don't match its `key`")?;
+    let images = target
+        .get("images")
+        .and_then(Value::as_array)
+        .filter(|all| all.len() == key.len());
     let given = answer
         .get("answers")
         .and_then(Value::as_array)
@@ -705,9 +747,16 @@ pub fn grade(answer: &Value, target: &Value) -> Result<Value, String> {
                 *confusions.entry(pair).or_default() += 1;
             }
         }
-        rows.push(
-            json!({ "item": i + 1, "expected": expected, "given": shown, "correct": correct }),
-        );
+        let mut row =
+            json!({ "item": i + 1, "expected": expected, "given": shown, "correct": correct });
+        if let Some(names) = images.and_then(|all| all[i].as_array()) {
+            row["images"] = names
+                .iter()
+                .enumerate()
+                .map(|(j, name)| json!({ "label": label_at(i, j), "image": name }))
+                .collect();
+        }
+        rows.push(row);
     }
     let mut pairs: Vec<((String, String), usize)> = confusions.into_iter().collect();
     pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -835,6 +884,768 @@ pub fn import(repo: &Path, src: &Path, name: &str) -> Result<SetImportReport, St
     Ok(SetImportReport { set, skipped })
 }
 
+// ---------------------------------------------------------------------------
+// image_set_show: look at one image or a pair, then show it marked
+// ---------------------------------------------------------------------------
+
+/// The tool behind the look and the marked figure. Replay knows it by name:
+/// a look's pictures are rebuilt from its result ([`look_blocks`]).
+pub(crate) const SHOW_TOOL: &str = "image_set_show";
+/// Longest side of an image a look sends to the model: enough to place a
+/// feature in the grid, small enough to cost little context.
+pub const LOOK_PX: u32 = 512;
+/// Columns (A–D) and rows (1–4) of the look grid. Coarse on purpose: a
+/// vision model places a region in a named cell far more reliably than it
+/// gives a pixel box.
+pub const GRID: u32 = 4;
+/// Longest note on a mark, in characters: it names the feature.
+pub const MAX_NOTE_CHARS: usize = 40;
+/// Most marks on one image.
+const MAX_MARKS: usize = 3;
+/// Longest caption under a shown figure, in characters.
+const MAX_CAPTION_CHARS: usize = 120;
+/// Starts the line of a look's result that names what it sent.
+/// [`look_blocks`] reads it back, as `attachments::sketch_blocks` reads an
+/// answer's `sketches`.
+const LOOKED: &str = "looked at: ";
+/// What a model that can't see images is told when it asks to look or mark.
+const BLIND: &str = "this model can't see images, so it can't look at set images or choose cells to mark. Call image_set_show without `look` and without `marks` to show the image or the pair unmarked, and say in words where to look.";
+
+/// One outlined region of a shown image: grid cells as 0-based
+/// `(column, row)`, and the note that names the feature (may be empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mark {
+    cells: Vec<(u32, u32)>,
+    note: String,
+}
+
+/// One image of an `image_set_show` call, found in the set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shown {
+    label: String,
+    image: String,
+    path: PathBuf,
+    marks: Vec<Mark>,
+}
+
+/// A grid cell as 0-based `(column, row)` from its name: `B2` is `(1, 1)`.
+fn parse_cell(name: &str) -> Option<(u32, u32)> {
+    let mut chars = name.trim().chars();
+    let (col, row) = (chars.next()?, chars.next()?);
+    if chars.next().is_some() {
+        return None;
+    }
+    let col = u32::from(col.to_ascii_uppercase()).checked_sub(u32::from('A'))?;
+    let row = row.to_digit(10)?.checked_sub(1)?;
+    (col < GRID && row < GRID).then_some((col, row))
+}
+
+/// Text as one line for a figure or a result: whitespace runs become one
+/// space, and control characters (which XML refuses) are dropped.
+fn one_line(text: &str) -> String {
+    let kept: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The set and the one or two image references of a show call (also the
+/// shape of the [`LOOKED`] line).
+fn show_refs(args: &Value) -> Result<(&str, &[Value]), String> {
+    let set_id = args
+        .get("setId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("`setId` is required")?;
+    let images = args
+        .get("images")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .filter(|a| matches!(a.len(), 1 | 2))
+        .ok_or("`images` must list one or two images, each `{ label, image }`")?;
+    Ok((set_id, images))
+}
+
+/// The label and the file name of one image reference.
+fn ref_names(item: &Value) -> Result<(&str, &str), String> {
+    let name = |key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    name("label").zip(name("image")).ok_or_else(|| {
+        "each image needs `label` and `image`, as a graded drill item's `images` gives them".into()
+    })
+}
+
+/// The marks of one image: at most [`MAX_MARKS`], each with at least one
+/// cell and a note of at most [`MAX_NOTE_CHARS`] characters.
+fn parse_marks(value: Option<&Value>) -> Result<Vec<Mark>, String> {
+    let list = match value {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v
+            .as_array()
+            .ok_or("`marks` must be a list of `{ cells, note? }`")?,
+    };
+    if list.len() > MAX_MARKS {
+        return Err(format!(
+            "at most {MAX_MARKS} marks on an image; mark only what decides the label"
+        ));
+    }
+    let mut marks = Vec::with_capacity(list.len());
+    for mark in list {
+        let names = mark
+            .get("cells")
+            .and_then(Value::as_array)
+            .filter(|c| !c.is_empty())
+            .ok_or("each mark needs `cells`, for example [\"B2\", \"C2\"]")?;
+        let mut cells = Vec::with_capacity(names.len());
+        for name in names {
+            let cell = name.as_str().and_then(parse_cell).ok_or_else(|| {
+                format!(
+                    "{name} is not a grid cell; a cell is a column A–D and a row 1–4, for example \"B2\""
+                )
+            })?;
+            cells.push(cell);
+        }
+        let note = match mark.get("note") {
+            None | Some(Value::Null) => String::new(),
+            Some(v) => one_line(v.as_str().ok_or("a mark's `note` must be text")?),
+        };
+        let len = note.chars().count();
+        if len > MAX_NOTE_CHARS {
+            return Err(format!(
+                "a note is at most {MAX_NOTE_CHARS} characters (this one has {len}); name the feature in a few words"
+            ));
+        }
+        marks.push(Mark { cells, note });
+    }
+    Ok(marks)
+}
+
+/// A show call's set and images, each found in the set. The label a figure
+/// prints over a picture is the folder its file is in, so the tutor can't
+/// show an image under a label the set doesn't give it.
+fn parse_show(repo: &Path, args: &Value) -> Result<(String, Vec<Shown>), String> {
+    let (set_id, items) = show_refs(args)?;
+    let set = load_set(repo, set_id)?;
+    let mut shown = Vec::with_capacity(items.len());
+    for item in items {
+        let (label, image) = ref_names(item)?;
+        let Some(files) = set.get(label) else {
+            let labels: Vec<&str> = set.keys().map(String::as_str).collect();
+            return Err(format!(
+                "the set has no label `{label}`; its labels: {}",
+                labels.join(", ")
+            ));
+        };
+        // Matched against the folder's listing, never joined into a path:
+        // no spelling of `image` can name a file outside its label folder.
+        let Some(path) = files.iter().find(|p| file_name(p) == image) else {
+            let known: Vec<&str> = files.iter().take(8).map(|p| file_name(p)).collect();
+            return Err(format!(
+                "label `{label}` has no image `{image}`; use an `image` name from a graded drill item, or one of: {}{}",
+                known.join(", "),
+                if files.len() > known.len() { ", …" } else { "" }
+            ));
+        };
+        shown.push(Shown {
+            label: label.to_owned(),
+            image: image.to_owned(),
+            path: path.clone(),
+            marks: parse_marks(item.get("marks"))?,
+        });
+    }
+    if shown.len() == 2 && shown[0].path == shown[1].path {
+        return Err("both images are the same one; a pair needs two different images".into());
+    }
+    Ok((set_id.to_owned(), shown))
+}
+
+/// The file of `image` under `label` in set `set_id`, for replay: found by
+/// listing the three folders on the way (as [`parse_show`] finds it, never
+/// by joining a name into a path) without reading the rest of the set.
+fn locate(repo: &Path, set_id: &str, label: &str, image: &str) -> Option<PathBuf> {
+    let dir = |parent: &Path, name: &str| {
+        entries(parent)
+            .into_iter()
+            .find(|(n, _, m)| n == name && m.is_dir())
+            .map(|(_, p, _)| p)
+    };
+    let label_dir = dir(&dir(&repo.join(ROOT), set_id)?, label)?;
+    label_images(&label_dir)
+        .into_iter()
+        .find(|p| file_name(p) == image)
+}
+
+/// 5×7 bitmaps of the cell-name characters `A B C D 1 2 3 4`, one row per
+/// byte, the left pixel in bit 4. The `image` crate as built here draws no
+/// text, and eight glyphs don't justify a font dependency.
+const GLYPHS: [[u8; 7]; 8] = [
+    [
+        0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+    ], // A
+    [
+        0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+    ], // B
+    [
+        0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+    ], // C
+    [
+        0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+    ], // D
+    [
+        0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+    ], // 1
+    [
+        0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+    ], // 2
+    [
+        0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+    ], // 3
+    [
+        0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+    ], // 4
+];
+
+/// Paint a rectangle, clipped to the image.
+fn fill(img: &mut image::RgbImage, x: u32, y: u32, w: u32, h: u32, colour: [u8; 3]) {
+    for py in y..(y + h).min(img.height()) {
+        for px in x..(x + w).min(img.width()) {
+            img.put_pixel(px, py, image::Rgb(colour));
+        }
+    }
+}
+
+/// How many image pixels one glyph pixel covers in a `cw`×`ch` grid cell: 2
+/// when the name plate (13×9 glyph pixels) then takes at most half the cell
+/// each way, else 1, else no plate (the look's text explains the grid too).
+fn plate_unit(cw: u32, ch: u32) -> Option<u32> {
+    [2, 1].into_iter().find(|u| 26 * u <= cw && 18 * u <= ch)
+}
+
+/// Draw the look grid over `img`: the lines between the [`GRID`] columns and
+/// rows, and each cell's name on a plate in its top-left corner. Lines and
+/// plates are black and white together, so they show on any picture.
+fn draw_grid(img: &mut image::RgbImage) {
+    const WHITE: [u8; 3] = [255; 3];
+    const BLACK: [u8; 3] = [0; 3];
+    let (w, h) = img.dimensions();
+    for k in 1..GRID {
+        let (x, y) = (w * k / GRID, h * k / GRID);
+        fill(img, x.saturating_sub(1), 0, 1, h, WHITE);
+        fill(img, x, 0, 1, h, BLACK);
+        fill(img, 0, y.saturating_sub(1), w, 1, WHITE);
+        fill(img, 0, y, w, 1, BLACK);
+    }
+    let Some(unit) = plate_unit(w / GRID, h / GRID) else {
+        return;
+    };
+    for col in 0..GRID {
+        for row in 0..GRID {
+            // Clear of the grid lines along the cell's top and left edges.
+            let (x, y) = (w * col / GRID + 2, h * row / GRID + 2);
+            fill(img, x, y, 13 * unit, 9 * unit, BLACK);
+            let name = [GLYPHS[col as usize], GLYPHS[(GRID + row) as usize]];
+            for (i, glyph) in (0u32..).zip(name) {
+                for (r, bits) in (0u32..).zip(glyph) {
+                    for c in (0..5u32).filter(|&c| bits & (0b10000 >> c) != 0) {
+                        let gx = x + unit * (1 + 6 * i + c);
+                        fill(img, gx, y + unit * (1 + r), unit, unit, WHITE);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The picture a look sends: the image fitted to [`LOOK_PX`] on its long
+/// side (a small one is enlarged, so the grid stays readable) with the grid
+/// drawn over it, as JPEG bytes.
+fn look_image(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if !matches!(image_mime(bytes), Some("image/png" | "image/jpeg")) {
+        return Err(
+            "a GIF or WebP image can't be looked at here (no grid can be drawn on it); show it without marks"
+                .into(),
+        );
+    }
+    let img =
+        image::load_from_memory(bytes).map_err(|e| format!("the image can't be decoded ({e})"))?;
+    let fitted = if img.width().max(img.height()) > LOOK_PX {
+        img.thumbnail(LOOK_PX, LOOK_PX)
+    } else {
+        img.resize(LOOK_PX, LOOK_PX, image::imageops::FilterType::Triangle)
+    };
+    let mut picture = fitted.into_rgb8();
+    draw_grid(&mut picture);
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&picture)
+        .map_err(|e| format!("the image can't be re-encoded ({e})"))?;
+    Ok(out)
+}
+
+/// A set file as it was when its look picture was made.
+type LookKey = (PathBuf, u64, Option<std::time::SystemTime>);
+/// The last few look pictures, base64. Replay stores no image bytes: a look
+/// is rebuilt for every request until its section is done, and decoding a
+/// large photo each time would be work thrown away.
+static LOOKS: Mutex<Vec<(LookKey, String)>> = Mutex::new(Vec::new());
+const LOOKS_KEPT: usize = 8;
+
+/// The look picture of a set file, as base64 JPEG.
+fn look_data(path: &Path) -> Result<String, String> {
+    let read = |e: std::io::Error| format!("can't read the image ({e})");
+    let meta = std::fs::metadata(path).map_err(read)?;
+    let key: LookKey = (path.to_owned(), meta.len(), meta.modified().ok());
+    if let Some((_, data)) = crate::lock(&LOOKS).iter().find(|(k, _)| *k == key) {
+        return Ok(data.clone());
+    }
+    let bytes = std::fs::read(path).map_err(read)?;
+    let data = base64::engine::general_purpose::STANDARD.encode(look_image(&bytes)?);
+    let mut kept = crate::lock(&LOOKS);
+    if kept.len() >= LOOKS_KEPT {
+        kept.remove(0);
+    }
+    kept.push((key, data.clone()));
+    Ok(data)
+}
+
+/// The text result of a look. Its last line ([`LOOKED`]) names the images,
+/// for the model to reuse and for [`look_blocks`] to send.
+fn look_text(set_id: &str, shown: &[Shown]) -> Result<String, String> {
+    for s in shown {
+        // Made now: a picture that can't be made is this call's error, and
+        // the request that follows finds it ready.
+        look_data(&s.path).map_err(|e| format!("`{}`: {e}", s.image))?;
+    }
+    let images: Vec<Value> = shown
+        .iter()
+        .map(|s| json!({ "label": s.label, "image": s.image }))
+        .collect();
+    let count = if shown.len() == 1 {
+        "1 image follows"
+    } else {
+        "2 images follow"
+    };
+    Ok(format!(
+        "Look: {count} this result, for you only; the learner has been shown nothing. A grid is drawn over each image: columns A–D left to right, rows 1–4 top to bottom, every cell named in its top-left corner (A1 is the top-left cell, D4 the bottom-right). To show the learner, call image_set_show again with the same `setId` and `images`, without `look`, adding to each image `marks: [{{ cells, note }}]`: the cells that cover the deciding feature, and a note of at most {MAX_NOTE_CHARS} characters that names it.\n{LOOKED}{}",
+        json!({ "setId": set_id, "images": images })
+    ))
+}
+
+/// What the model gets after a look's result: per image, one line and the
+/// gridded picture, or a line saying why it isn't there (`withheld`: the
+/// model can't see images, or the look's section is done; or the set no
+/// longer has the file). Empty for any other result. The same two rules as
+/// a learner's drawing (`attachments::sketch_blocks`).
+pub(crate) fn look_blocks(
+    repo: Option<&Path>,
+    withheld: Option<&str>,
+    content: &str,
+) -> Vec<ContentBlock> {
+    let Some(looked) = content
+        .lines()
+        .find_map(|l| l.strip_prefix(LOOKED))
+        .and_then(|l| serde_json::from_str::<Value>(l).ok())
+    else {
+        return Vec::new();
+    };
+    let Ok((set_id, items)) = show_refs(&looked) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Ok((label, image)) = ref_names(item) else {
+            continue;
+        };
+        let data = match withheld {
+            None => repo
+                .and_then(|r| locate(r, set_id, label, image))
+                .and_then(|p| look_data(&p).ok()),
+            Some(_) => None,
+        };
+        match data {
+            Some(data) => {
+                out.push(ContentBlock::text(format!(
+                    "[set image `{label}` {image}, with the A–D × 1–4 grid]"
+                )));
+                out.push(ContentBlock::Image {
+                    media_type: "image/jpeg".into(),
+                    data,
+                });
+            }
+            None => out.push(ContentBlock::text(format!(
+                "[set image `{label}` {image}] ({})",
+                withheld.unwrap_or(NO_VISION)
+            ))),
+        }
+    }
+    out
+}
+
+/// A rectangle in a figure's units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+/// Canvas width of a show figure. One picture and a pair use the same
+/// canvas, so labels and notes come out the same size in both.
+const SHOW_W: f64 = 516.0;
+const SHOW_MARGIN: f64 = 12.0;
+/// Frame width of a picture shown alone, and of each picture of a pair.
+const SINGLE_W: f64 = 320.0;
+const PAIR_W: f64 = 240.0;
+/// Tallest a picture is drawn.
+const FRAME_H: f64 = 300.0;
+/// Height of the label line above the pictures.
+const LABEL_H: f64 = 24.0;
+
+/// Where a `width`×`height` picture sits in `frame`: scaled to fit, centred
+/// across, against the top. The rest of the frame is padding, so a mark is
+/// mapped onto this area and not onto the frame.
+fn picture_area(width: u32, height: u32, frame: Rect) -> Rect {
+    let (pw, ph) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let scale = (frame.w / pw).min(frame.h / ph);
+    let (w, h) = (pw * scale, ph * scale);
+    Rect {
+        x: frame.x + (frame.w - w) / 2.0,
+        y: frame.y,
+        w,
+        h,
+    }
+}
+
+/// The bounding box of `cells` (at least one) on a picture occupying `area`.
+fn cells_rect(cells: &[(u32, u32)], area: Rect) -> Rect {
+    let (mut c0, mut c1, mut r0, mut r1) = (GRID, 0, GRID, 0);
+    for &(c, r) in cells {
+        c0 = c0.min(c);
+        c1 = c1.max(c + 1);
+        r0 = r0.min(r);
+        r1 = r1.max(r + 1);
+    }
+    let (cw, ch) = (area.w / f64::from(GRID), area.h / f64::from(GRID));
+    Rect {
+        x: area.x + f64::from(c0) * cw,
+        y: area.y + f64::from(r0) * ch,
+        w: f64::from(c1.saturating_sub(c0)) * cw,
+        h: f64::from(r1.saturating_sub(r0)) * ch,
+    }
+}
+
+/// The frame of each picture of a show figure: one centred, or two side by
+/// side, all as tall as the tallest picture comes out.
+fn show_frames(sizes: &[(u32, u32)]) -> Vec<Rect> {
+    let w = if sizes.len() > 1 { PAIR_W } else { SINGLE_W };
+    let n = sizes.len() as f64;
+    let left = (SHOW_W - n * w - (n - 1.0) * SHOW_MARGIN) / 2.0;
+    let tallest = Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h: FRAME_H,
+    };
+    let h = sizes
+        .iter()
+        .map(|&(pw, ph)| picture_area(pw, ph, tallest).h)
+        .fold(0.0, f64::max);
+    (0..sizes.len())
+        .map(|i| Rect {
+            x: left + i as f64 * (w + SHOW_MARGIN),
+            y: SHOW_MARGIN + LABEL_H,
+            w,
+            h,
+        })
+        .collect()
+}
+
+/// Rough drawn width of a character at `font` px. SVG can't measure text; a
+/// plate a little too wide is better than text running out of it.
+fn char_width(c: char, font: f64) -> f64 {
+    font * if c.is_ascii() { 0.6 } else { 1.0 }
+}
+
+fn text_width(text: &str, font: f64) -> f64 {
+    text.chars().map(|c| char_width(c, font)).sum()
+}
+
+/// `text` in lines of at most `max` px at `font` px, broken between words;
+/// a word wider than a line (text without spaces) breaks where it must.
+fn wrap(text: &str, font: f64, max: f64) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let space = if line.is_empty() {
+            0.0
+        } else {
+            char_width(' ', font)
+        };
+        if text_width(&line, font) + space + text_width(word, font) <= max {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+        }
+        for c in word.chars() {
+            if !line.is_empty() && text_width(&line, font) + char_width(c, font) > max {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push(c);
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// `text` cut to `max` px at `font` px, ending in an ellipsis when cut.
+fn fit_text(text: &str, font: f64, max: f64) -> String {
+    if text_width(text, font) <= max {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut width = char_width('…', font);
+    for c in text.chars() {
+        width += char_width(c, font);
+        if width > max {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
+}
+
+/// One picture of a show figure.
+struct Panel<'a> {
+    label: &'a str,
+    /// The picture as a `data:` URI.
+    uri: String,
+    /// Its pixel size, for the aspect ratio.
+    size: (u32, u32),
+    marks: &'a [Mark],
+}
+
+/// The learner's figure: each picture under its label, an outline around
+/// each mark's cells with the note right under the outline, the caption
+/// below. No grid: that is the tutor's aid, not part of the picture.
+fn show_svg(panels: &[Panel<'_>], caption: &str) -> String {
+    // Ink on paper (ui-design §5.3, light theme) in either theme: outlines
+    // and notes sit on the picture, not on the page. The pale halo under
+    // the dark outline keeps it visible on a dark picture.
+    const INK: &str = "#1C1B19";
+    const PAPER: &str = "#FBFAF7";
+    const NOTE_FONT: f64 = 13.0;
+    const NOTE_LINE: f64 = 16.0;
+    const NOTE_W: f64 = 150.0;
+    let sizes: Vec<(u32, u32)> = panels.iter().map(|p| p.size).collect();
+    let mut body = String::new();
+    let mut bottom: f64 = 0.0;
+    for (panel, frame) in panels.iter().zip(show_frames(&sizes)) {
+        let area = picture_area(panel.size.0, panel.size.1, frame);
+        bottom = bottom.max(area.y + area.h);
+        let _ = write!(
+            body,
+            r#"<text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="15" font-weight="600" fill="currentColor">{}</text><image x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" preserveAspectRatio="xMidYMid meet" href="{}"/>"#,
+            frame.x + frame.w / 2.0,
+            SHOW_MARGIN + 15.0,
+            esc(&fit_text(&one_line(panel.label), 15.0, frame.w)),
+            area.x,
+            area.y,
+            area.w,
+            area.h,
+            esc(&panel.uri)
+        );
+        let outlines: Vec<Rect> = panel
+            .marks
+            .iter()
+            .map(|m| cells_rect(&m.cells, area))
+            .collect();
+        for o in &outlines {
+            for (stroke, width) in [(PAPER, 5), (INK, 2)] {
+                let _ = write!(
+                    body,
+                    r#"<rect x="{:.1}" y="{:.1}" width="{:.1}" height="{:.1}" fill="none" stroke="{stroke}" stroke-width="{width}" stroke-linejoin="round"/>"#,
+                    o.x, o.y, o.w, o.h
+                );
+            }
+        }
+        // Notes go on after every outline, so no outline crosses a note.
+        let mut plates: Vec<Rect> = Vec::new();
+        for (mark, o) in panel.marks.iter().zip(&outlines) {
+            let lines = wrap(&mark.note, NOTE_FONT, NOTE_W);
+            if lines.is_empty() {
+                continue;
+            }
+            let widest = lines
+                .iter()
+                .map(|l| text_width(l, NOTE_FONT))
+                .fold(0.0, f64::max);
+            let (w, h) = (widest + 10.0, lines.len() as f64 * NOTE_LINE + 6.0);
+            let x = o.x.min(frame.x + frame.w - w).max(frame.x);
+            let mut y = o.y + o.h + 5.0;
+            // A note that would land on an earlier one goes below it.
+            while let Some(hit) = plates
+                .iter()
+                .find(|p| x < p.x + p.w && p.x < x + w && y < p.y + p.h && p.y < y + h)
+            {
+                y = hit.y + hit.h + 3.0;
+            }
+            let _ = write!(
+                body,
+                r#"<rect x="{x:.1}" y="{y:.1}" width="{w:.1}" height="{h:.1}" rx="3" fill="{PAPER}" stroke="{INK}" stroke-width="1"/>"#
+            );
+            for (i, line) in lines.iter().enumerate() {
+                let _ = write!(
+                    body,
+                    r#"<text x="{:.1}" y="{:.1}" font-size="{NOTE_FONT}" fill="{INK}">{}</text>"#,
+                    x + 5.0,
+                    y + 15.0 + i as f64 * NOTE_LINE,
+                    esc(line)
+                );
+            }
+            plates.push(Rect { x, y, w, h });
+            bottom = bottom.max(y + h);
+        }
+    }
+    let mut height = bottom + SHOW_MARGIN;
+    for line in wrap(caption, 13.0, SHOW_W - 2.0 * SHOW_MARGIN) {
+        let _ = write!(
+            body,
+            r#"<text x="{SHOW_MARGIN}" y="{:.1}" fill="currentColor">{}</text>"#,
+            height + 12.0,
+            esc(&line)
+        );
+        height += 18.0;
+    }
+    let height = height.ceil();
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SHOW_W} {height}" width="{SHOW_W}" height="{height}" font-family="sans-serif" font-size="13">{body}</svg>"#
+    )
+}
+
+/// The pixel size of a PNG or JPEG, read from its header. `None` for GIF
+/// and WebP, which this build can't decode.
+fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+/// `image_set_show`: a look's text and no figure, or the text and the
+/// learner's figure. `vision` is whether the calling model can see images.
+pub fn show_tool(
+    repo: &Path,
+    args: &Value,
+    vision: bool,
+) -> Result<(String, Option<ArtifactPayload>), String> {
+    let look = args.get("look").and_then(Value::as_bool) == Some(true);
+    // Said first: a model that can't see has no use for a corrected name.
+    if look && !vision {
+        return Err(BLIND.into());
+    }
+    let (set_id, shown) = parse_show(repo, args)?;
+    let marks: usize = shown.iter().map(|s| s.marks.len()).sum();
+    if look && marks > 0 {
+        return Err(
+            "`look` and `marks` don't go together: look first, then call again without `look`, with the marks"
+                .into(),
+        );
+    }
+    // A mark from a model that never saw the picture would be a guess drawn
+    // as fact.
+    if marks > 0 && !vision {
+        return Err(BLIND.into());
+    }
+    if look {
+        return Ok((look_text(&set_id, &shown)?, None));
+    }
+    let caption = match args.get("caption") {
+        None | Some(Value::Null) => String::new(),
+        Some(v) => one_line(v.as_str().ok_or("`caption` must be text")?),
+    };
+    if caption.chars().count() > MAX_CAPTION_CHARS {
+        return Err(format!(
+            "a caption is at most {MAX_CAPTION_CHARS} characters"
+        ));
+    }
+    let budget = EMBED_BUDGET / shown.len();
+    let mut panels = Vec::with_capacity(shown.len());
+    for s in &shown {
+        let bytes =
+            std::fs::read(&s.path).map_err(|e| format!("can't read `{}` ({e})", s.image))?;
+        let mime = image_mime(&bytes)
+            .ok_or_else(|| format!("`{}` is not a PNG, JPEG, GIF or WebP image", s.image))?;
+        let size = pixel_size(&bytes);
+        if size.is_none() && !s.marks.is_empty() {
+            return Err(format!(
+                "`{}` is a GIF or WebP image, which can't be marked here; show it without marks",
+                s.image
+            ));
+        }
+        panels.push(Panel {
+            label: &s.label,
+            uri: encode_fit(&bytes, mime, budget).map_err(|e| format!("`{}`: {e}", s.image))?,
+            // Unknown size: the frame's shape, and the image fits itself in.
+            size: size.unwrap_or((4, 3)),
+            marks: &s.marks,
+        });
+    }
+    let labels: Vec<String> = shown.iter().map(|s| one_line(&s.label)).collect();
+    let names: Vec<String> = shown
+        .iter()
+        .zip(&labels)
+        .map(|(s, label)| format!("`{label}` {}", s.image))
+        .collect();
+    let text = format!(
+        "Figure ready: {}, {}, {}.",
+        names.join(" beside "),
+        if shown.len() == 1 {
+            "under its label"
+        } else {
+            "each under its label"
+        },
+        match marks {
+            0 => "no marks".to_owned(),
+            1 => "1 feature outlined".to_owned(),
+            n => format!("{n} features outlined"),
+        }
+    );
+    let title = if caption.is_empty() {
+        labels.join(" and ")
+    } else {
+        caption.clone()
+    };
+    let images: Vec<Value> = shown
+        .iter()
+        .map(|s| json!({ "label": s.label, "image": s.image }))
+        .collect();
+    let mut data = json!({ "setId": set_id, "title": title, "images": images });
+    data[crate::artifacts::STATIC] = json!(true);
+    Ok((
+        text,
+        Some(ArtifactPayload {
+            kind: "svg".into(),
+            svg: show_svg(&panels, &caption),
+            data,
+        }),
+    ))
+}
+
 /// The `image-set` built-in.
 pub struct ImageSetPlugin {
     pkg: NativePackage,
@@ -857,6 +1668,10 @@ impl ImageSetPlugin {
                 (
                     "schemas/image_set_drill.json",
                     include_str!("image-set/schemas/image_set_drill.json"),
+                ),
+                (
+                    "schemas/image_set_show.json",
+                    include_str!("image-set/schemas/image_set_show.json"),
                 ),
                 (
                     "prompts/tutor.md",
@@ -962,7 +1777,7 @@ impl Plugin for ImageSetPlugin {
         grade(answer, target)
     }
 
-    fn call(self: Arc<Self>, name: &str, args: &Value, _ctx: PluginContext) -> ToolFuture {
+    fn call(self: Arc<Self>, name: &str, args: &Value, ctx: PluginContext) -> ToolFuture {
         let repo = self.repo.clone();
         match self.pkg.entry(name) {
             Some("list") => blocking(move || done(list_tool(&repo))),
@@ -972,6 +1787,17 @@ impl Plugin for ImageSetPlugin {
                     Ok((text, artifact)) => {
                         let mut out = done(text);
                         out.artifact = Some(artifact);
+                        out
+                    }
+                    Err(e) => fail(e),
+                })
+            }
+            Some("show") => {
+                let args = args.clone();
+                blocking(move || match show_tool(&repo, &args, ctx.vision) {
+                    Ok((text, artifact)) => {
+                        let mut out = done(text);
+                        out.artifact = artifact;
                         out
                     }
                     Err(e) => fail(e),
@@ -1214,6 +2040,28 @@ mod tests {
             "labels leaked into the view data"
         );
         assert_eq!(drill.target["key"].as_array().unwrap().len(), 6);
+        // The image references travel with the key (file names spell the
+        // label here, as they often do), each naming a file under its label.
+        let names = drill.target["images"].as_array().unwrap();
+        assert_eq!(names.len(), 6);
+        for (i, name) in names.iter().enumerate() {
+            let label = drill.target["labels"][i][0].as_str().unwrap();
+            let file = name[0].as_str().unwrap();
+            assert!(
+                repo.join(ROOT).join("s").join(label).join(file).is_file(),
+                "{label}/{file}"
+            );
+        }
+        assert!(
+            !data.to_string().contains(".png"),
+            "image names leaked into the view data"
+        );
+        // A graded item names its image the way `image_set_show` takes it.
+        let graded = grade(&json!({ "answers": drill.target["key"] }), &drill.target).unwrap();
+        assert_eq!(
+            graded["items"][2]["images"],
+            json!([{ "label": drill.target["labels"][2][0], "image": names[2][0] }])
+        );
 
         let uri = data_uri(&repo.join(ROOT).join("s/secretalpha/big.png"), EMBED_BUDGET).unwrap();
         let b64 = uri
@@ -1240,6 +2088,10 @@ mod tests {
             clean.matches("data:image/").count(),
             6,
             "the sanitizer keeps data: images"
+        );
+        assert!(
+            !svg.contains("secret") && !svg.contains(".png"),
+            "labels or image names leaked into the figure"
         );
     }
 
@@ -1387,6 +2239,24 @@ mod tests {
             grade(&json!({ "answers": [2] }), &odd).unwrap()["correct"],
             json!(true)
         );
+
+        // A target that names its images: each row carries them with the
+        // label at each position. They are outside `check`, and a list that
+        // doesn't match the key is left out rather than refused.
+        let mut named = odd.clone();
+        named["images"] = json!([["c1.png", "c2.png", "r1.png"]]);
+        let r = grade(&json!({ "answers": [0] }), &named).unwrap();
+        assert_eq!(
+            r["items"][0]["images"],
+            json!([
+                { "label": "crow", "image": "c1.png" },
+                { "label": "crow", "image": "c2.png" },
+                { "label": "raven", "image": "r1.png" }
+            ])
+        );
+        named["images"] = json!([]);
+        let r = grade(&json!({ "answers": [0] }), &named).unwrap();
+        assert!(r["items"][0].get("images").is_none(), "{r}");
     }
 
     #[test]
@@ -1458,6 +2328,7 @@ mod tests {
         let ctx = PluginContext {
             session_id: "s".into(),
             platform: "desktop".into(),
+            vision: true,
         };
         let empty = Arc::clone(&plugin)
             .call("image_set_list", &json!({}), ctx.clone())
@@ -1506,5 +2377,535 @@ mod tests {
             "{}",
             missing.content
         );
+    }
+
+    fn context(vision: bool) -> PluginContext {
+        PluginContext {
+            session_id: "s".into(),
+            platform: "desktop".into(),
+            vision,
+        }
+    }
+
+    async fn show(
+        plugin: &Arc<ImageSetPlugin>,
+        args: &Value,
+        vision: bool,
+    ) -> crate::plugins::ToolOutcome {
+        Arc::clone(plugin)
+            .call(SHOW_TOOL, args, context(vision))
+            .await
+    }
+
+    #[test]
+    fn marked_cells_land_on_the_picture_not_on_the_padding_beside_it() {
+        let frame = Rect {
+            x: 10.0,
+            y: 40.0,
+            w: 240.0,
+            h: 300.0,
+        };
+        // Wide: it fills the frame's width and leaves the rest of the height.
+        let wide = picture_area(960, 320, frame);
+        assert_eq!(
+            wide,
+            Rect {
+                x: 10.0,
+                y: 40.0,
+                w: 240.0,
+                h: 80.0,
+            }
+        );
+        // B2 with C2: the middle half across, the second quarter down.
+        let mark = cells_rect(
+            &[parse_cell("C2").unwrap(), parse_cell("B2").unwrap()],
+            wide,
+        );
+        assert_eq!(
+            mark,
+            Rect {
+                x: 70.0,
+                y: 60.0,
+                w: 120.0,
+                h: 20.0,
+            }
+        );
+        // Tall: it fills the height and is centred, padding left and right.
+        let tall = picture_area(300, 600, frame);
+        assert_eq!(
+            tall,
+            Rect {
+                x: 55.0,
+                y: 40.0,
+                w: 150.0,
+                h: 300.0,
+            }
+        );
+        // D4 is the picture's bottom-right corner, not the frame's.
+        assert_eq!(
+            cells_rect(&[parse_cell("d4").unwrap()], tall),
+            Rect {
+                x: 167.5,
+                y: 265.0,
+                w: 37.5,
+                h: 75.0,
+            }
+        );
+        // Cells in any order: the box spans them.
+        assert_eq!(
+            cells_rect(&[(3, 2), (0, 0)], tall),
+            Rect {
+                x: 55.0,
+                y: 40.0,
+                w: 150.0,
+                h: 225.0,
+            }
+        );
+        for area in [wide, tall] {
+            for col in 0..GRID {
+                for row in 0..GRID {
+                    let cell = cells_rect(&[(col, row)], area);
+                    assert!(
+                        cell.x >= area.x
+                            && cell.y >= area.y
+                            && cell.x + cell.w <= area.x + area.w
+                            && cell.y + cell.h <= area.y + area.h,
+                        "{cell:?} leaves {area:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(parse_cell("A1"), Some((0, 0)));
+        assert_eq!(parse_cell(" b3 "), Some((1, 2)));
+        for bad in ["E1", "A5", "A0", "2B", "B22", "B", ""] {
+            assert_eq!(parse_cell(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pair_sits_side_by_side_in_one_row_and_a_single_picture_is_centred() {
+        let pair = show_frames(&[(960, 320), (300, 600)]);
+        let [a, b] = pair[..] else {
+            panic!("{pair:?}");
+        };
+        assert!(a.x >= 0.0 && b.x + b.w <= SHOW_W, "{pair:?}");
+        assert!(a.x + a.w < b.x, "the frames touch or overlap: {pair:?}");
+        assert_eq!(a.x, SHOW_W - (b.x + b.w), "uneven side margins");
+        assert_eq!((a.y, a.w, a.h), (b.y, b.w, b.h));
+        // The row is as tall as the tall picture comes out (capped), and
+        // each picture stays inside its own frame.
+        assert_eq!(a.h, FRAME_H);
+        for (size, frame) in [((960, 320), a), ((300, 600), b)] {
+            let area = picture_area(size.0, size.1, frame);
+            assert!(
+                area.x >= frame.x && area.x + area.w <= frame.x + frame.w && area.h <= frame.h,
+                "{area:?} leaves {frame:?}"
+            );
+        }
+        let single = show_frames(&[(640, 320)]);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].x + single[0].w / 2.0, SHOW_W / 2.0);
+        assert_eq!(single[0].h, 160.0, "no taller than its picture");
+    }
+
+    /// The glyph at place `i` of a name plate starting at (`x`, `y`), read
+    /// back one sample per glyph pixel.
+    fn read_glyph(img: &image::RgbImage, x: u32, y: u32, i: u32) -> [u8; 7] {
+        std::array::from_fn(|r| {
+            (0..5u32).fold(0u8, |bits, c| {
+                let px = img.get_pixel(x + 2 * (1 + 6 * i + c), y + 2 * (1 + r as u32));
+                bits << 1 | u8::from(px.0[0] > 128)
+            })
+        })
+    }
+
+    #[test]
+    fn the_look_grid_names_every_cell_in_its_own_corner() {
+        // Wide and tall: columns are the letters and rows the digits in both.
+        for (w, h) in [(512, 256), (256, 512)] {
+            let mut img = image::RgbImage::from_pixel(w, h, image::Rgb([120; 3]));
+            draw_grid(&mut img);
+            for col in 0..GRID {
+                for row in 0..GRID {
+                    let (x, y) = (w * col / GRID + 2, h * row / GRID + 2);
+                    assert_eq!(
+                        [read_glyph(&img, x, y, 0), read_glyph(&img, x, y, 1)],
+                        [GLYPHS[col as usize], GLYPHS[4 + row as usize]],
+                        "cell ({col}, {row}) of {w}×{h}"
+                    );
+                    // The middle of the cell is still the picture.
+                    let mid = img.get_pixel(w * col / GRID + w / 8, h * row / GRID + h / 8);
+                    assert_eq!(mid.0, [120; 3]);
+                }
+            }
+            // A line between columns and one between rows: dark beside light.
+            assert_eq!(img.get_pixel(w / 4, h / 8 + 20).0, [0; 3]);
+            assert_eq!(img.get_pixel(w / 4 - 1, h / 8 + 20).0, [255; 3]);
+            assert_eq!(img.get_pixel(w / 8 + 20, h / 2).0, [0; 3]);
+            assert_eq!(img.get_pixel(w / 8 + 20, h / 2 - 1).0, [255; 3]);
+        }
+        // Cells too small for a readable name get none (the lines stay).
+        assert_eq!(plate_unit(128, 64), Some(2));
+        assert_eq!(plate_unit(40, 30), Some(1));
+        assert_eq!(plate_unit(20, 30), None);
+    }
+
+    #[test]
+    fn a_look_picture_is_about_512_px_on_its_long_side_whatever_the_source() {
+        let size = |bytes: &[u8]| {
+            let img = image::load_from_memory(&look_image(bytes).unwrap()).unwrap();
+            (img.width(), img.height())
+        };
+        assert_eq!(size(&png(1200, 400, 9)), (512, 171));
+        assert_eq!(size(&png(300, 600, 9)), (256, 512));
+        // A tiny image is enlarged: the cell names have to be readable.
+        assert_eq!(size(&png(4, 4, 9)), (512, 512));
+        let gif = b"GIF89a"
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(0, 40))
+            .collect::<Vec<u8>>();
+        let err = look_image(&gif).unwrap_err();
+        assert!(err.contains("GIF or WebP"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_marked_pair_of_large_images_is_a_figure_the_sanitizer_keeps_within_the_caps() {
+        let repo = scratch("show");
+        for (label, seed) in [("crow", 1), ("raven", 2)] {
+            let dir = repo.join(ROOT).join("birds").join(label);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("big.png"), noise_png(960, 640, seed)).unwrap();
+        }
+        let plugin = Arc::new(ImageSetPlugin::at(repo.clone()));
+        let args = json!({ "setId": "birds", "caption": "Bill & throat", "images": [
+            { "label": "crow", "image": "big.png",
+              "marks": [{ "cells": ["C2", "b2"], "note": "slim <bill>" }] },
+            { "label": "raven", "image": "big.png", "marks": [{ "cells": ["D4"] }] },
+        ] });
+        let out = show(&plugin, &args, true).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert_eq!(
+            out.content,
+            "Figure ready: `crow` big.png beside `raven` big.png, each under its label, 2 features outlined."
+        );
+        let artifact = out.artifact.expect("the learner's figure");
+        assert!(
+            artifact.svg.len() <= crate::artifacts::MAX_SVG_BYTES,
+            "svg is {} bytes",
+            artifact.svg.len()
+        );
+        // What the core stores is what the sanitizer lets through.
+        let svg = crate::artifacts::sanitize_svg(&artifact.svg).unwrap();
+        assert_eq!(svg.matches("<image ").count(), 2);
+        assert_eq!(
+            svg.matches("data:image/jpeg;base64,").count(),
+            2,
+            "the sanitizer keeps both pictures"
+        );
+        for label in ["crow", "raven"] {
+            assert!(
+                svg.contains(&format!(">{label}</text>")),
+                "`{label}` is not on the figure"
+            );
+        }
+        // Each 960×640 picture is 240×160: the first at (12, 36), the second
+        // at (264, 36). B2 with C2 on the first, D4 on the second.
+        assert!(
+            svg.contains(r#"<rect x="72.0" y="76.0" width="120.0" height="40.0" fill="none""#),
+            "no outline over B2–C2 of the first picture"
+        );
+        assert!(
+            svg.contains(r#"<rect x="444.0" y="156.0" width="60.0" height="40.0" fill="none""#),
+            "no outline over D4 of the second picture"
+        );
+        assert!(svg.contains("slim &lt;bill&gt;</text>"), "the note");
+        assert!(svg.contains("Bill &amp; throat</text>"), "the caption");
+        // Static, so the drill view is never opened for it; no image bytes
+        // in the data.
+        assert!(crate::artifacts::is_static(&artifact.data));
+        assert_eq!(artifact.data["title"], json!("Bill & throat"));
+        assert!(artifact.data.to_string().len() < 1024);
+
+        // An unmarked pair is a figure too, and needs no vision.
+        let plain = json!({ "setId": "birds", "images": [
+            { "label": "crow", "image": "big.png" },
+            { "label": "raven", "image": "big.png" },
+        ] });
+        let out = show(&plugin, &plain, false).await;
+        assert!(!out.is_error, "{}", out.content);
+        assert!(out.content.ends_with("no marks."), "{}", out.content);
+        let artifact = out.artifact.unwrap();
+        assert!(!artifact.svg.contains("<rect"), "nothing is outlined");
+        assert_eq!(artifact.data["title"], json!("crow and raven"));
+        // A note is short, and marks are few.
+        let mut long = args.clone();
+        long["images"][0]["marks"][0]["note"] = json!("x".repeat(MAX_NOTE_CHARS + 1));
+        let out = show(&plugin, &long, true).await;
+        assert!(
+            out.is_error
+                && out
+                    .content
+                    .contains("at most 40 characters (this one has 41)"),
+            "{}",
+            out.content
+        );
+        let mut bad = args.clone();
+        bad["images"][1]["marks"][0]["cells"] = json!(["E9"]);
+        let out = show(&plugin, &bad, true).await;
+        assert!(
+            out.is_error && out.content.contains("\"E9\" is not a grid cell"),
+            "{}",
+            out.content
+        );
+    }
+
+    #[tokio::test]
+    async fn show_refuses_names_that_reach_outside_the_set_and_unknown_images() {
+        let repo = scratch("escape");
+        make_set(&repo, "birds", &["crow", "raven"], 2);
+        make_set(&repo, "other", &["owl", "hawk"], 1);
+        // Real images where a name joined into a path would find them.
+        let outside = repo.join("secret.png");
+        std::fs::write(&outside, png(8, 8, 1)).unwrap();
+        std::fs::write(repo.join(ROOT).join("birds/top.png"), png(8, 8, 2)).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, repo.join(ROOT).join("birds/crow/link.png")).unwrap();
+        let plugin = Arc::new(ImageSetPlugin::at(repo.clone()));
+        let absolute = outside.to_string_lossy().into_owned();
+        let cases = [
+            ("birds", "crow", "../raven/raven-0.png", "has no image"),
+            ("birds", "crow", "../top.png", "has no image"),
+            ("birds", "crow", "../../../secret.png", "has no image"),
+            ("birds", "crow", absolute.as_str(), "has no image"),
+            ("birds", "crow", "link.png", "has no image"),
+            ("birds", "..", "top.png", "no label `..`"),
+            ("birds", "../other/owl", "owl-0.png", "no label"),
+            ("../image-sets/birds", "crow", "crow-0.png", "no image set"),
+            ("birds", "crow", "raven-0.png", "has no image `raven-0.png`"),
+            (
+                "birds",
+                "crow",
+                "crow-9.png",
+                "one of: crow-0.png, crow-1.png",
+            ),
+            ("birds", "rook", "crow-0.png", "its labels: crow, raven"),
+        ];
+        for (set, label, image, why) in cases {
+            for look in [true, false] {
+                let args = json!({ "setId": set, "look": look,
+                    "images": [{ "label": label, "image": image }] });
+                let out = show(&plugin, &args, true).await;
+                assert!(
+                    out.is_error && out.artifact.is_none() && out.content.contains(why),
+                    "{set}/{label}/{image}: {}",
+                    out.content
+                );
+            }
+            // Nor does replay send it, whatever a result's line says.
+            let forged = format!(
+                "{LOOKED}{}",
+                json!({ "setId": set, "images": [{ "label": label, "image": image }] })
+            );
+            let blocks = look_blocks(Some(&repo), None, &forged);
+            assert!(
+                !blocks
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Image { .. })),
+                "{set}/{label}/{image} was sent"
+            );
+        }
+        // The same image twice is not a pair, and three are one too many.
+        let crow = json!({ "label": "crow", "image": "crow-0.png" });
+        let twice = json!({ "setId": "birds", "images": [crow, crow] });
+        let out = show(&plugin, &twice, true).await;
+        assert!(
+            out.is_error && out.content.contains("the same one"),
+            "{}",
+            out.content
+        );
+        let three = json!({ "setId": "birds", "images": [crow, crow, crow] });
+        let out = show(&plugin, &three, true).await;
+        assert!(
+            out.is_error && out.content.contains("one or two images"),
+            "{}",
+            out.content
+        );
+        let ok = json!({ "setId": "birds", "images": [crow] });
+        let out = show(&plugin, &ok, true).await;
+        assert!(!out.is_error && out.artifact.is_some(), "{}", out.content);
+    }
+
+    fn tool_op(call_id: &str, args: Value, result: Option<(&str, bool)>) -> crate::sessions::Op {
+        crate::sessions::Op::Tool(crate::sessions::ToolOp {
+            op_id: crate::sessions::op_id(),
+            at: crate::now_iso(),
+            call_id: call_id.into(),
+            name: SHOW_TOOL.into(),
+            args,
+            result: result.map(|(content, is_error)| crate::sessions::ToolResultValue {
+                content: content.into(),
+                is_error,
+            }),
+            agent: None,
+            plugin: None,
+            platforms: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn a_look_reaches_the_model_once_and_is_a_line_once_its_section_is_done() {
+        use crate::replay::conversation_with;
+        use crate::sessions::{new_message, Op};
+        use providers::Role;
+
+        let repo = scratch("look");
+        make_set(&repo, "birds", &["crow", "raven"], 2);
+        let wide = repo.join(ROOT).join("birds/crow/wide.png");
+        std::fs::write(&wide, png(1200, 400, 90)).unwrap();
+        let plugin = Arc::new(ImageSetPlugin::at(repo.clone()));
+        let args = json!({ "setId": "birds", "look": true, "images": [
+            { "label": "crow", "image": "wide.png" },
+            { "label": "raven", "image": "raven-1.png" },
+        ] });
+        let looked = show(&plugin, &args, true).await;
+        assert!(!looked.is_error, "{}", looked.content);
+        assert!(
+            looked.artifact.is_none(),
+            "a look shows the learner nothing"
+        );
+        assert!(
+            looked.content.contains("columns A–D") && looked.content.contains("rows 1–4"),
+            "the result names the grid: {}",
+            looked.content
+        );
+
+        // A section's turn: the call, its result, the tutor's words.
+        let session = |content: &str, is_error: bool| {
+            vec![
+                crate::agent::phase_op(crate::state::Phase::Teach, Some("s1".into())),
+                Op::Message(new_message(Role::User, "I mixed them up".into())),
+                tool_op("k1", args.clone(), None),
+                tool_op("k1", Value::Null, Some((content, is_error))),
+                Op::Message(new_message(Role::Assistant, "Compare the bills.".into())),
+                Op::Message(new_message(Role::User, "ok".into())),
+            ]
+        };
+        let ops = session(&looked.content, false);
+        let messages = conversation_with(&ops, Some(&repo), true, true, &[]);
+        let at = messages
+            .iter()
+            .position(|m| matches!(m.content[..], [ContentBlock::ToolResult { .. }]))
+            .expect("the look's result");
+        // Right after the result, as the model's next input: a line and the
+        // picture for each image, in the order asked.
+        assert_eq!(messages[at + 1].role, Role::User);
+        let follow = &messages[at + 1].content;
+        assert_eq!(follow.len(), 4, "{follow:?}");
+        let (ContentBlock::Text { text: first }, ContentBlock::Text { text: second }) =
+            (&follow[0], &follow[2])
+        else {
+            panic!("{follow:?}");
+        };
+        let ContentBlock::Image { media_type, data } = &follow[1] else {
+            panic!("{follow:?}");
+        };
+        assert!(matches!(follow[3], ContentBlock::Image { .. }));
+        assert!(first.contains("`crow` wide.png"), "{first}");
+        assert!(second.contains("`raven` raven-1.png"), "{second}");
+        assert_eq!(media_type, "image/jpeg");
+        let all = format!("{messages:?}");
+        assert_eq!(all.matches("Image {").count(), 2, "one picture per image");
+        // The picture is the small gridded one: 1200×400 fitted to 512, with
+        // the light line left of the second column.
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        let picture = image::load_from_memory(&bytes).unwrap().into_rgb8();
+        assert_eq!(picture.dimensions(), (512, 171));
+        let brightness = |x: u32| {
+            let px = picture.get_pixel(x, 100).0;
+            px.iter().map(|c| u32::from(*c)).sum::<u32>()
+        };
+        assert!(
+            brightness(127) > brightness(60) + 200,
+            "no grid line: {} beside {}",
+            brightness(127),
+            brightness(60)
+        );
+
+        // Its section is done: each picture is a line, not sent again.
+        let finished = ["s1".to_owned()];
+        let done = format!(
+            "{:?}",
+            conversation_with(&ops, Some(&repo), true, true, &finished)
+        );
+        assert_eq!(done.matches("Image {").count(), 0, "{done}");
+        for line in [
+            "[set image `crow` wide.png] (from a finished section, not sent again)",
+            "[set image `raven` raven-1.png] (from a finished section, not sent again)",
+        ] {
+            assert!(done.contains(line), "{done}");
+        }
+        // The role's model was changed to one that can't see images.
+        let blind = format!(
+            "{:?}",
+            conversation_with(&ops, Some(&repo), false, true, &[])
+        );
+        assert_eq!(blind.matches("Image {").count(), 0, "{blind}");
+        assert!(
+            blind.contains("[set image `crow` wide.png] (not sent to this model)"),
+            "{blind}"
+        );
+        // Asked by a model that can't see: refused with what to do instead,
+        // and nothing follows the refusal.
+        let refused = show(&plugin, &args, false).await;
+        assert!(refused.is_error && refused.artifact.is_none());
+        assert!(
+            refused.content.contains("can't see images") && refused.content.contains("unmarked"),
+            "{}",
+            refused.content
+        );
+        let after = format!(
+            "{:?}",
+            conversation_with(
+                &session(&refused.content, true),
+                Some(&repo),
+                true,
+                true,
+                &[]
+            )
+        );
+        assert!(
+            !after.contains("Image {") && !after.contains("[set image"),
+            "{after}"
+        );
+        // Marks from a model that can't see are refused the same way, and a
+        // look never carries marks.
+        let marked = json!({ "setId": "birds", "images": [
+            { "label": "raven", "image": "raven-1.png", "marks": [{ "cells": ["A1"] }] }] });
+        let out = show(&plugin, &marked, false).await;
+        assert!(
+            out.is_error && out.content.contains("can't see images"),
+            "{}",
+            out.content
+        );
+        let mut both = marked.clone();
+        both["look"] = json!(true);
+        let out = show(&plugin, &both, true).await;
+        assert!(
+            out.is_error && out.content.contains("look first"),
+            "{}",
+            out.content
+        );
+
+        // The set lost a file since: that picture is a line, the other stays.
+        std::fs::remove_file(&wide).unwrap();
+        let gone = format!(
+            "{:?}",
+            conversation_with(&ops, Some(&repo), true, true, &[])
+        );
+        assert_eq!(gone.matches("Image {").count(), 1, "{gone}");
+        assert!(gone.contains("[set image `crow` wide.png] ("), "{gone}");
     }
 }

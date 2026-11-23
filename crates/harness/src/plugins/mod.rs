@@ -47,6 +47,10 @@ pub struct ArtifactPayload {
 pub struct PluginContext {
     pub session_id: String,
     pub platform: String,
+    /// Whether the model making the call can see images: `false` only when
+    /// its catalog entry says it can't (the rule `replay::conversation_with`
+    /// uses), so a tool that would send it a picture can say so instead.
+    pub vision: bool,
 }
 
 pub type ToolFuture = Pin<Box<dyn Future<Output = ToolOutcome> + Send>>;

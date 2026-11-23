@@ -13,10 +13,11 @@
 //              app or IPC origins, and the fake bridge must see only the
 //              view host's own commands.
 //   placement  a turn whose reply places A1 mid-paragraph: A1 sits in the
-//              sentence, A2, A3 and A4 follow the message in creation order,
+//              sentence, A2 to A5 follow the message in creation order,
 //              keyboard moves of A1's R2 slider re-solve through the bridge,
-//              update the probe and post a `state` line, and A4, whose view
-//              throws while handling `init`, goes back to its fallback.
+//              update the probe and post a `state` line, A4, whose view
+//              throws while handling `init`, goes back to its fallback, and
+//              A5, whose data says `static: true`, never opens its view.
 //   sync       the whole app (index.html with the fake bridge) in each sync
 //              state: the Home sync icon (states, names, a one-line header
 //              at 1440, 390 and 320 px) and its panel (placement, closing,
@@ -270,6 +271,7 @@ async function ipc() {
 // --- placement ---------------------------------------------------------------
 
 async function placement() {
+  const requestsBefore = hits.length;
   const page = await open('placement');
   await send('DOM.enable', {}, page.sessionId);
   const layout = await page.evaluate(`(() => {
@@ -292,8 +294,8 @@ async function placement() {
   console.log(`  layout ${JSON.stringify(layout)}`);
   expect(layout.block === 'P' && layout.inProse, 'A1 is not inside the reply paragraph');
   expect(layout.before.endsWith('the divider') && layout.after.startsWith('gives 3 V'), 'A1 is not mid-sentence');
-  expect(JSON.stringify(layout.appended) === '["A2","A3","A4"]', 'A2, A3, A4 are not appended after the message in order');
-  expect(JSON.stringify(layout.all) === '["A1","A2","A3","A4"]', 'each artifact must render exactly once');
+  expect(JSON.stringify(layout.appended) === '["A2","A3","A4","A5"]', 'A2, A3, A4, A5 are not appended after the message in order');
+  expect(JSON.stringify(layout.all) === '["A1","A2","A3","A4","A5"]', 'each artifact must render exactly once');
   expect(layout.fallbackA3, 'A3 (plugin not installed) should show its fallback SVG');
 
   // A4's view is loaded, throws, and the figure shows the fallback again.
@@ -304,6 +306,15 @@ async function placement() {
   })()`));
 
   await until('A1 view', () => page.evaluate(`Boolean(document.querySelector('figure[data-artifact-id="A1"].interactive iframe'))`));
+  // A5's data says `static: true`. Its plugin has a view, which the other
+  // figures' plugins have opened by now; A5 never asked for it.
+  await until('A2 view', () => page.evaluate(`Boolean(document.querySelector('figure[data-artifact-id="A2"].interactive iframe'))`));
+  const a5 = await page.evaluate(`(() => {
+    const fig = document.querySelector('figure[data-artifact-id="A5"]');
+    return !fig.classList.contains('interactive') && !fig.querySelector('iframe') && fig.querySelector('svg')?.textContent === 'fallback A5';
+  })()`);
+  const probeViews = hits.slice(requestsBefore).filter((h) => h.host === 'pluginview.localhost' && h.path === '/ipc-probe').length;
+  expect(a5 && probeViews === 0, `A5 (static figure) must keep its fallback SVG and never load its plugin's view (view loads: ${probeViews})`);
   const frame = await inFrame(page, 'figure[data-artifact-id="A1"] iframe');
   await until('the slider', () => frame(`Boolean(document.getElementById('slider-R2'))`).catch(() => false));
   const start = Number(await frame(`document.getElementById('slider-R2').value`));
@@ -337,7 +348,7 @@ async function placement() {
   expect(Math.abs(parseFloat(row.replace(/^Vout\s*/, '')) - vout) < 0.01 * vout, `probe row "${row}" ≠ Vout ${vout}`);
   const stated = parseFloat((state?.summary ?? '').match(/Vout = ([\d.]+)/)?.[1]);
   expect(state?.artifactId === 'A1' && Math.abs(stated - vout) < 0.01 * vout, `last state line for A1 "${state?.summary}" ≠ Vout ${vout}`);
-  console.log(`placement: A1 in the sentence, A2, A3 and A4 appended in order; A4's failed view replaced by its fallback; slider R2 → Vout ${vout.toFixed(3)} V through the bridge`);
+  console.log(`placement: A1 in the sentence, A2 to A5 appended in order; A4's failed view replaced by its fallback; static A5 kept its SVG; slider R2 → Vout ${vout.toFixed(3)} V through the bridge`);
 }
 
 // --- sync --------------------------------------------------------------------

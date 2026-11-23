@@ -2159,6 +2159,13 @@ impl Harness {
         if !plugin.manifest().view.first().is_some_and(|v| v.answer) {
             return Err("that artifact's view can't be an answer surface".into());
         }
+        // One view serves all of a plugin's figures; a static one never
+        // opens it, so it could show a question nobody can answer.
+        if crate::artifacts::is_static(&artifact.data) {
+            return Err(format!(
+                "`{artifact_id}` is a static figure and can't take an answer; ask about it without the view"
+            ));
+        }
         Ok(())
     }
 
@@ -2370,6 +2377,8 @@ impl Harness {
             PluginContext {
                 session_id: session_id.to_owned(),
                 platform: state.platform.clone(),
+                // The tutor and the coach both run on the tutor role.
+                vision: self.role_vision(ModelRole::Tutor) != Some(false),
             },
         );
         let out = fut.await;

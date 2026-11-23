@@ -12,7 +12,7 @@ platforms = ["desktop", "mobile"]
 permissions = ["fs-read"]
 use_when = "Perceptual sections that need many labeled examples: identifying eras, styles, species, materials, defects, diagram types."
 avoid_when = "No labeled set exists and none can be built from trustworthy captions."
-cost = "Low context; images load only on the learner's screen."
+cost = "Low context: drill images load only on the learner's screen; a look sends the tutor one or two small images."
 
 [[tool]]
 name = "image_set_list"
@@ -27,6 +27,14 @@ description = "Build a drill figure over one set: the learner answers in it. Ret
 agents = ["tutor", "practice"]
 input = "schemas/image_set_drill.json"
 entry = "drill"
+artifact = true
+
+[[tool]]
+name = "image_set_show"
+description = "Show the learner one image of a set, or two side by side, each under its label, with the deciding feature outlined and named on the picture. Call it first with look: true to get the image(s) yourself with a cell grid (nothing is shown to the learner), then again with marks on those cells."
+agents = ["tutor", "practice"]
+input = "schemas/image_set_show.json"
+entry = "show"
 artifact = true
 
 [[view]]
