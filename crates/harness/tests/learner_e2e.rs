@@ -192,3 +192,86 @@ async fn a_question_that_measures_no_graph_node_records_nothing() {
     h.wait_background(&id).await;
     assert!(outcomes(&repo).is_empty());
 }
+
+/// One graded answer on [`NODE`] at `at`, appended to the outcome log.
+fn seed_outcome(repo: &std::path::Path, id: &str, format: &str, at: chrono::DateTime<chrono::Utc>) {
+    let line = json!({
+        "opId": id, "at": at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "sessionId": "old", "problemId": id, "targets": [NODE], "hosts": [],
+        "layer": "recall", "format": format, "verdict": "correct",
+        "confidence": 70, "hintRung": null, "grader": "committed", "durationSec": 120
+    });
+    let path = repo.join("practice/outcomes.jsonl");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(&format!("{line}\n"));
+    std::fs::write(path, text).unwrap();
+}
+
+/// Home's block: an idea taught on an earlier day and never practised is
+/// listed before its memory has decayed, and one practice problem takes it
+/// off again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idea_taught_yesterday_is_listed_until_it_is_practised() {
+    use chrono::Timelike;
+    let (repo, config) = temp_dirs("learner-unpractised");
+    seed_graph(&repo);
+    let h = harness::Harness::open_with_secrets(
+        &repo,
+        &config,
+        Arc::new(harness::secrets::SecretStore::memory()),
+    )
+    .unwrap();
+    let now = chrono::Utc::now();
+    // An offset that makes it noon for the learner, so "an hour ago" is
+    // today and "thirty hours ago" is yesterday whenever the test runs.
+    let offset = 720 - (now.hour() * 60 + now.minute()) as i32;
+
+    seed_outcome(&repo, "today", "check", now - chrono::Duration::hours(1));
+    assert!(
+        h.review_queue(offset).unwrap().is_empty(),
+        "taught today: not yet"
+    );
+
+    seed_outcome(
+        &repo,
+        "yesterday",
+        "check",
+        now - chrono::Duration::hours(30),
+    );
+    // The newer answer is the last one, so the idea still counts as today's.
+    assert!(h.review_queue(offset).unwrap().is_empty());
+    std::fs::remove_file(repo.join("practice/outcomes.jsonl")).unwrap();
+    seed_outcome(
+        &repo,
+        "yesterday",
+        "check",
+        now - chrono::Duration::hours(30),
+    );
+    let queue = serde_json::to_value(h.review_queue(offset).unwrap()).unwrap();
+    assert_eq!(queue.as_array().unwrap().len(), 1, "{queue}");
+    assert_eq!(queue[0]["id"], NODE);
+    assert_eq!(queue[0]["title"], "The divider rule");
+    assert_eq!(queue[0]["reason"], "unpractised", "{queue}");
+
+    // The phone's reminder says the same thing.
+    let reminders = h.reminders(3, 18, 0, offset, None).unwrap();
+    assert_eq!(reminders.len(), 4);
+    assert!(reminders[0].at > now && reminders[0].at <= now + chrono::Duration::hours(24));
+    assert_eq!(
+        reminders[0].body,
+        "1 idea is not practised yet: The divider rule."
+    );
+    assert!(h.reminders(0, 18, 0, offset, None).unwrap().is_empty());
+
+    seed_outcome(
+        &repo,
+        "practice",
+        "stream",
+        now - chrono::Duration::minutes(5),
+    );
+    assert!(
+        h.review_queue(offset).unwrap().is_empty(),
+        "practised and not due"
+    );
+}

@@ -1431,6 +1431,13 @@ dialog.proposals h2 { font: 600 var(--fs-h2)/1.3 var(--font-read); }
 .nudge { font-size: var(--fs-small); color: var(--ink-3); }
 .timeline > .nudge { margin-block: var(--s6); }
 
+/* ── Practice reminders (Settings, phones only) ── */
+.reminder-choice { display: flex; flex-direction: column; gap: var(--s2); }
+.reminder-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); min-block-size: 44px; }
+.reminder-row[hidden] { display: none; }
+.reminder-row input[type="range"] { flex: 1 1 8rem; max-inline-size: 16rem; min-block-size: 44px; accent-color: var(--accent); }
+.reminder-row output { min-inline-size: 7em; color: var(--ink-2); }
+
 /* ── Learning-system surfaces (docs/ui-design.md §7.7) ── */
 
 /* Plan card: the title row (plan options "⋯" on the right). The sections are

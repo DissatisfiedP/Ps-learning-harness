@@ -2382,7 +2382,107 @@ async function padPractice() {
   await page.close();
   console.log('pad-practice: the pad beside a set (a drawing goes with one problem, kept with the draft, restored on reopening, handed in without text and shown on the review), a one-at-a-time answer (a composer chip) and an exam paper (saved with the draft)');
 }
-const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase };
+
+/** Home's block for ideas not practised yet, and the phone-only reminder setting. */
+async function remindersCase() {
+  const offset = -new Date().getTimezoneOffset();
+  const cue = async (queue) => {
+    const page = await openApp('none', { ...PRACTICE, query: `${PRACTICE.query}&queue=${queue}` });
+    await until('the review cue', () => page.evaluate(shown('#review-cue')));
+    const got = await page.evaluate(`({ heading: ${textOf('#review-cue-heading')}, text: ${textOf('#review-cue-text')},
+      asked: window.__bridge.log.filter((c) => c.cmd === 'review_queue').map((c) => c.args.utcOffsetMinutes) })`);
+    expect(got.asked.length > 0 && got.asked.every((o) => o === offset), `review_queue was not given the clock: ${JSON.stringify(got.asked)}`);
+    await page.close();
+    return got;
+  };
+  const mixed = await cue('mixed');
+  expect(mixed.heading === 'Due for review' && mixed.text === '2 ideas are due and 3 are not practised yet: Chain rule, Limit of a function, Product rule, and 2 more.',
+    `mixed block: ${JSON.stringify(mixed)}`);
+  const fresh = await cue('unpractised');
+  expect(fresh.heading === 'Ready to practise' && fresh.text === '1 idea is not practised yet: Product rule.', `unpractised block: ${JSON.stringify(fresh)}`);
+  const due = await cue('due');
+  expect(due.heading === 'Due for review' && due.text === '2 ideas are due: Chain rule, Limit of a function.', `due block: ${JSON.stringify(due)}`);
+
+  const openLearning = async (page) => {
+    await page.evaluate(click('open-settings'));
+    await until('Settings', () => page.evaluate(`document.getElementById('settings').open`));
+    await page.evaluate(click('tab-btn-learning'));
+    await until('the Learning tab', () => page.evaluate(shown('#focus-choice')));
+  };
+  const synced = (page) => page.evaluate(`window.__bridge.log.filter((c) => c.cmd === 'reminders_sync').map((c) => c.args)`);
+  const stored = (page) => page.evaluate(`[localStorage.getItem('lh.reminders.level'), localStorage.getItem('lh.reminders.time')]`);
+  const row = `(() => { const l = document.getElementById('reminder-level'); return { section: ${shown('#reminders-section')}, word: ${textOf('#reminder-word')},
+    valuetext: l.getAttribute('aria-valuetext'), level: l.value, min: l.min, max: l.max, step: l.step, time: ${shown('#reminder-time')}, at: document.getElementById('reminder-time').value,
+    error: ${textOf('#reminder-error')}, label: l.closest('label').querySelector('span').textContent, height: l.getBoundingClientRect().height }; })()`;
+  const set = (id, value, events) => `(() => { const e = document.getElementById('${id}'); e.value = '${value}';
+    for (const name of ${JSON.stringify(events)}) e.dispatchEvent(new Event(name, { bubbles: true })); return true; })()`;
+  const PHONE = { query: '&reminders=1', mobile: true, width: 390, height: 844 };
+
+  // Desktop: no row, and nothing is ever scheduled.
+  let page = await openApp('none');
+  await page.evaluate(`(localStorage.removeItem('lh.reminders.level'), localStorage.removeItem('lh.reminders.time'))`);
+  await openLearning(page);
+  expect(!(await page.evaluate(shown('#reminders-section'))) && (await synced(page)).length === 0, 'the desktop shows or schedules practice reminders');
+  await page.close();
+
+  // A phone: off until the learner moves the slider.
+  page = await openApp('none', PHONE);
+  await openLearning(page);
+  await until('the reminder row', () => page.evaluate(shown('#reminders-section')));
+  let r = await page.evaluate(row);
+  expect(r.word === 'Off' && r.valuetext === 'Off' && r.level === '0' && !r.time && r.label === 'Practice reminders' && `${r.min}${r.max}${r.step}` === '031' && r.height >= 44
+    && (await synced(page)).length === 0, `reminders start off: ${JSON.stringify(r)}`);
+
+  await page.evaluate(set('reminder-level', 2, ['input', 'change']));
+  await until('the schedule call', async () => (await synced(page)).at(-1)?.level === 2);
+  r = await page.evaluate(row);
+  expect(r.word === 'Every few days' && r.valuetext === 'Every few days' && r.time && r.at === '18:00' && r.error === '', `level 2: ${JSON.stringify(r)}`);
+  expect((await stored(page)).join() === '2,' && JSON.stringify((await synced(page)).at(-1)) === JSON.stringify({ level: 2, time: '18:00', utcOffsetMinutes: offset }),
+    `level 2 stored ${await stored(page)} and sent ${JSON.stringify(await synced(page))}`);
+
+  await page.evaluate(set('reminder-time', '07:30', ['change']));
+  await until('the schedule call for the new time', async () => (await synced(page)).at(-1)?.time === '07:30');
+  expect((await stored(page)).join() === '2,07:30' && (await synced(page)).at(-1).level === 2, `time change: ${JSON.stringify(await synced(page))}`);
+
+  // The system refuses: the reason sits beside the control.
+  await page.evaluate(`window.__bridge.reminders.refuse = true`);
+  await page.evaluate(set('reminder-level', 3, ['input', 'change']));
+  await until('the refusal', () => page.evaluate(`${textOf('#reminder-error')} !== ''`));
+  r = await page.evaluate(row);
+  expect(r.word === 'Daily' && r.error === 'Notifications are off. Turn them on in system settings.', `refused: ${JSON.stringify(r)}`);
+  await page.evaluate(`window.__bridge.reminders.refuse = false`);
+  await page.shot('reminders-phone');
+  await page.close();
+
+  // Home shown: the stored choice is planned again, on a phone only.
+  page = await openApp('none', PHONE);
+  await until('the re-plan', async () => (await synced(page)).length > 0);
+  expect(JSON.stringify((await synced(page))[0]) === JSON.stringify({ level: 3, time: '07:30', utcOffsetMinutes: offset }), `Home re-plan: ${JSON.stringify(await synced(page))}`);
+  await openLearning(page);
+  await until('the reminder row', () => page.evaluate(shown('#reminders-section')));
+  r = await page.evaluate(row);
+  expect(r.word === 'Daily' && r.level === '3' && r.time && r.at === '07:30', `restored: ${JSON.stringify(r)}`);
+  // Off: the time field goes, and the phone is told to cancel.
+  await page.evaluate(set('reminder-level', 0, ['input', 'change']));
+  await until('the cancel call', async () => (await synced(page)).at(-1)?.level === 0);
+  r = await page.evaluate(row);
+  expect(r.word === 'Off' && r.valuetext === 'Off' && !r.time && (await stored(page))[0] === '0', `off: ${JSON.stringify(r)}`);
+  await page.close();
+
+  page = await openApp('none');
+  await page.evaluate(`localStorage.setItem('lh.reminders.level', '3')`);
+  await page.close();
+  page = await openApp('none');
+  await sleep(300);
+  expect((await synced(page)).length === 0, 'the desktop planned reminders for a stored level');
+  await page.evaluate(`(localStorage.removeItem('lh.reminders.level'), localStorage.removeItem('lh.reminders.time'))`);
+  const errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('reminders: Home block (due, not practised yet, both; the clock goes with the request), no reminder row or schedule on desktop, a phone: slider word + aria-valuetext, time field only above Off, stored choice, reminders_sync arguments, refusal inline, re-plan when Home is shown, Off cancels');
+}
+
+const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(cases);
 try {
   for (const name of wanted) {

@@ -17,7 +17,7 @@ import { artifactsEl } from './content.js';
 import { ensurePrism } from './highlight.js';
 import { ensureKatex, plainText } from './markdown.js';
 import { enterSession, initFocus, leaveSession, NUDGE_TEXT, nudgeEl, refreshFullscreen, takeNudge, toggleFullscreen } from './focus.js';
-import { initSettings, loadConfig, openSettings } from './settings.js';
+import { initSettings, loadConfig, openSettings, refreshReminders } from './settings.js';
 import { initSync } from './sync.js';
 import { LiveReply, assistantEl, userEl } from './reply.js';
 import { affectsState, applyHuntStates, applyOp, createTimeline, isPending } from './timeline.js';
@@ -116,6 +116,7 @@ const els = {
   promptLabel: $('#prompt-label'),
   mapFormat: $('#map-format'),
   reviewCue: $('#review-cue'),
+  reviewCueHeading: $('#review-cue-heading'),
   reviewCueText: $('#review-cue-text'),
   reviewCueFormat: $('#review-cue-format'),
   reviewCueError: $('#review-cue-error'),
@@ -424,6 +425,7 @@ function showHome({ focusId = null, focus = null } = {}) {
   focusQuiet(focus ?? ((focusId && sessions.openButton(focusId)) || els.prompt));
   renderResume();
   renderReviewCue();
+  refreshReminders();
 }
 
 function showConversation() {
@@ -2169,20 +2171,37 @@ async function openPractice(id, loading) {
   syncBusy();
 }
 
-/** Home: due ideas in the review queue, one click from a practice session. */
+/**
+ * The review block's sentence for a queue (due ideas first, then the ones not
+ * practised yet). A phone's reminder says the same words: `sentence` in
+ * crates/harness/src/reminders.rs must stay word for word alike.
+ */
+function reviewSentence(queue) {
+  const fresh = queue.filter((item) => item.reason === 'unpractised').length;
+  const due = queue.length - fresh;
+  const ideas = (n, what) => (n === 1 ? `1 idea is ${what}` : `${n} ideas are ${what}`);
+  let lead;
+  if (!fresh) lead = ideas(due, 'due');
+  else if (!due) lead = ideas(fresh, 'not practised yet');
+  else lead = `${ideas(due, 'due')} and ${fresh} ${fresh === 1 ? 'is' : 'are'} not practised yet`;
+  const names = queue.slice(0, 3).map((item) => item.title);
+  const more = queue.length - names.length;
+  return `${lead}: ${names.join(', ')}${more > 0 ? `, and ${more} more` : ''}.`;
+}
+
+/** Home: ideas that are due or not practised yet, one click from a practice session. */
 async function renderReviewCue() {
   const ask = (state.cueAsk = {});
-  const queue = await call('review_queue').catch(() => []);
+  const queue = await call('review_queue', { utcOffsetMinutes: -new Date().getTimezoneOffset() }).catch(() => []);
   if (state.cueAsk !== ask) return;
   els.reviewCue.hidden = !queue.length;
   if (!queue.length) return;
-  const names = queue.slice(0, 3).map((item) => item.title);
-  const more = queue.length - names.length;
-  const lead = queue.length === 1 ? '1 idea is due' : `${queue.length} ideas are due`;
-  els.reviewCueText.textContent = `${lead}: ${names.join(', ')}${more > 0 ? `, and ${more} more` : ''}.`;
+  const anyDue = queue.some((item) => item.reason !== 'unpractised');
+  els.reviewCueHeading.textContent = anyDue ? 'Due for review' : 'Ready to practise';
+  els.reviewCueText.textContent = reviewSentence(queue);
 }
 
-/** The Home cue's Practise: the scheduler picks what is due. */
+/** The Home cue's Practise: the scheduler picks what is due, then what is not practised yet. */
 function practiseDue() {
   startPractice({
     targets: [],
@@ -2381,6 +2400,11 @@ function wire() {
   formatChooser(els.reviewCueFormat);
   initSettings({ changed: applyConfig, pluginsChanged: onPluginsChanged });
   initSync({ openSettings });
+  // Going to the background is the last moment to plan a phone's reminders
+  // from what is true now (sync.js syncs at the same moment).
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') refreshReminders();
+  });
   initFocus({
     onFullscreen: (on) => {
       const label = on ? 'Exit full screen' : 'Full screen';

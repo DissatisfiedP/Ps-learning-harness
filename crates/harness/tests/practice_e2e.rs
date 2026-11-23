@@ -58,7 +58,7 @@ fn seed_outcome(repo: &std::path::Path, id: &str, node: &str, layer: &str, hours
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let line = json!({
         "opId": id, "at": at, "sessionId": "old", "problemId": id, "targets": [node],
-        "hosts": [], "layer": layer, "format": "check", "verdict": "correct",
+        "hosts": [], "layer": layer, "format": "stream", "verdict": "correct",
         "confidence": 70, "hintRung": null, "grader": "committed", "durationSec": 60
     });
     let path = repo.join("practice/outcomes.jsonl");

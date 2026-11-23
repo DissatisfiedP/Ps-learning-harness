@@ -54,8 +54,9 @@
 //!   (`graph::read`) tag each node with [`LearnerModel::note`]: held, due, or
 //!   an open misconception; the probe skips held strands and the planner
 //!   treats held nodes as held and re-teaches nodes with a misconception;
-//! - [`LearnerModel::review_queue`] (Harness `review_queue`, Tauri
-//!   `review_queue`);
+//! - [`LearnerModel::review_items`] (Harness `review_queue`, Tauri
+//!   `review_queue`): what is due, then what was taught on an earlier day
+//!   and never practised (Home's block);
 //! - [`LearnerModel::views`] (Harness `learner_nodes`), shown on the Map's
 //!   node card.
 //!
@@ -75,7 +76,10 @@
 //!   composition }, misconceptions: Vec<Misconception { text, at, session_id,
 //!   resolved_at }>, reviews, lapses }` with `retrievability(now)` and
 //!   `held(now)`;
-//! - [`LearnerModel::review_queue`]`(map, now, desired_retention)`: node ids;
+//! - [`LearnerModel::review_queue`]`(map, now, desired_retention)`: the ids
+//!   of the due nodes; [`LearnerModel::review_items`]`(map, now,
+//!   utc_offset_minutes, desired_retention)`: those, then the nodes not yet
+//!   practised, each with its [`ReviewReason`];
 //! - [`rating`]`(&Outcome)` for the table above.
 
 pub mod fsrs;
@@ -412,6 +416,10 @@ pub struct NodeState {
     /// learner didn't surrender with an R3+ hint); `None` when no answer
     /// carried a level.
     pub level_reached: Option<Level>,
+    /// A practice problem (`stream`, `set` or `exam`) has stepped this node.
+    /// A teaching check is answered seconds after the explanation, so until
+    /// this is true the node has never been retrieved after a gap.
+    pub practised: bool,
 }
 
 impl NodeState {
@@ -425,6 +433,13 @@ impl NodeState {
             },
             days,
         )
+    }
+
+    /// When a node not yet practised joins the review list although it is
+    /// not due: the start of the learner's calendar day after its last
+    /// answer. The first practice should come after a gap, and soon.
+    pub fn practice_from(&self, utc_offset_minutes: i32) -> DateTime<Utc> {
+        next_local_day(self.fsrs.last_review, utc_offset_minutes)
     }
 
     /// When R falls to [`DESIRED_RETENTION`].
@@ -447,6 +462,28 @@ impl NodeState {
             && self.open_misconceptions().next().is_none()
             && self.retrievability(now) >= DESIRED_RETENTION
     }
+}
+
+/// The learner's wall clock as a shift from UTC. Clamped to a day either
+/// way, so a bad value from a caller cannot overflow the date arithmetic.
+pub(crate) fn local_offset(utc_offset_minutes: i32) -> Duration {
+    Duration::minutes(i64::from(utc_offset_minutes.clamp(-1440, 1440)))
+}
+
+/// The learner's calendar date at `t`.
+pub(crate) fn local_date(t: DateTime<Utc>, utc_offset_minutes: i32) -> chrono::NaiveDate {
+    (t + local_offset(utc_offset_minutes)).date_naive()
+}
+
+/// Local midnight at the start of `date`, as a UTC instant.
+pub(crate) fn local_midnight(date: chrono::NaiveDate, utc_offset_minutes: i32) -> DateTime<Utc> {
+    date.and_time(chrono::NaiveTime::MIN).and_utc() - local_offset(utc_offset_minutes)
+}
+
+/// The start of the learner's calendar day after the one `t` falls on.
+fn next_local_day(t: DateTime<Utc>, utc_offset_minutes: i32) -> DateTime<Utc> {
+    let date = local_date(t, utc_offset_minutes);
+    local_midnight(date.succ_opt().unwrap_or(date), utc_offset_minutes)
 }
 
 /// Per-node learner state, derived from the log.
@@ -472,6 +509,16 @@ pub struct NodeView {
     pub lapses: u32,
 }
 
+/// Why a node is in the review queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewReason {
+    /// R is below the desired retention.
+    Due,
+    /// Taught on an earlier day and no practice problem has reached it yet.
+    Unpractised,
+}
+
 /// One entry of the review queue.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -482,6 +529,7 @@ pub struct ReviewItem {
     pub retrievability: f64,
     /// Nodes that need this one through a load-bearing `requires` edge.
     pub dependents: usize,
+    pub reason: ReviewReason,
 }
 
 impl LearnerModel {
@@ -529,10 +577,14 @@ impl LearnerModel {
                             reviews: 0,
                             lapses: 0,
                             level_reached: None,
+                            practised: false,
                         })
                     }
                 };
                 state.reviews += 1;
+                if matches!(o.format, Format::Stream | Format::Set | Format::Exam) {
+                    state.practised = true;
+                }
                 if r == Rating::Again {
                     state.lapses += 1;
                 }
@@ -587,49 +639,73 @@ impl LearnerModel {
 
     /// Nodes with R below `desired_retention` that the graph still holds,
     /// most depended-on first (load-bearing `requires` out-degree), then
-    /// lowest R, then id (§4.13).
+    /// lowest R, then id (§4.13). Due only: the nodes
+    /// [`Self::review_items`] adds for not being practised are not here.
     pub fn review_queue(
         &self,
         map: &KnowledgeMap,
         now: DateTime<Utc>,
         desired_retention: f64,
     ) -> Vec<String> {
-        self.review_items(map, now, desired_retention)
+        self.review_items(map, now, 0, desired_retention)
             .into_iter()
+            .filter(|i| i.reason == ReviewReason::Due)
             .map(|i| i.id)
             .collect()
     }
 
-    /// [`Self::review_queue`] with what the UI shows for each entry.
+    /// What Home's review block lists, with what the UI shows for each
+    /// entry. First the due nodes, in [`Self::review_queue`]'s order. Then
+    /// the nodes that are not due, were never practised and were last
+    /// answered on an earlier calendar day of the learner's (UTC shifted by
+    /// `utc_offset_minutes`): most depended-on first, then the longest
+    /// wait, then id. A check passed seconds after the explanation is weak
+    /// evidence, so these should meet a first practice problem before
+    /// their memory decays to "due".
     pub fn review_items(
         &self,
         map: &KnowledgeMap,
         now: DateTime<Utc>,
+        utc_offset_minutes: i32,
         desired_retention: f64,
     ) -> Vec<ReviewItem> {
-        let mut items: Vec<ReviewItem> = self
+        let mut items: Vec<(ReviewItem, DateTime<Utc>)> = self
             .nodes
             .iter()
             .filter(|(id, _)| !map.is_tombstoned(id))
             .filter_map(|(id, s)| {
                 let node = map.node(id)?;
                 let r = s.retrievability(now);
-                (r < desired_retention).then(|| ReviewItem {
+                let reason = if r < desired_retention {
+                    ReviewReason::Due
+                } else if !s.practised && now >= s.practice_from(utc_offset_minutes) {
+                    ReviewReason::Unpractised
+                } else {
+                    return None;
+                };
+                let item = ReviewItem {
                     id: node.id.clone(),
                     title: node.title.clone(),
                     home: node.home.clone(),
                     retrievability: r,
                     dependents: load_bearing_dependents(map, &node.id),
-                })
+                    reason,
+                };
+                Some((item, s.fsrs.last_review))
             })
             .collect();
-        items.sort_by(|a, b| {
-            b.dependents
-                .cmp(&a.dependents)
-                .then(a.retrievability.total_cmp(&b.retrievability))
+        items.sort_by(|(a, a_last), (b, b_last)| {
+            let unpractised = |i: &ReviewItem| i.reason == ReviewReason::Unpractised;
+            unpractised(a)
+                .cmp(&unpractised(b))
+                .then(b.dependents.cmp(&a.dependents))
+                .then_with(|| match a.reason {
+                    ReviewReason::Due => a.retrievability.total_cmp(&b.retrievability),
+                    ReviewReason::Unpractised => a_last.cmp(b_last),
+                })
                 .then_with(|| a.id.cmp(&b.id))
         });
-        items
+        items.into_iter().map(|(item, _)| item).collect()
     }
 
     /// Every node with evidence, as the UI shows it.
@@ -1103,7 +1179,7 @@ mod tests {
             [] as [&str; 0]
         );
 
-        let items = m.review_items(&map, now(20), DESIRED_RETENTION);
+        let items = m.review_items(&map, now(20), 0, DESIRED_RETENTION);
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         // Out-degree first (hub 3, mid 1: trivial and contrast edges don't
         // count), then lowest R (x before leaf, against id order); the
@@ -1119,6 +1195,143 @@ mod tests {
         assert_eq!(m.review_queue(&map, now(20), DESIRED_RETENTION), ids);
         // A lower desired retention lets more wait.
         assert!(m.review_queue(&map, now(20), 0.01).is_empty());
+    }
+
+    fn check_at(id: &str, at: &str, target: &str) -> Outcome {
+        let mut o = outcome(id, 1, &[target], Verdict::Correct);
+        at.clone_into(&mut o.at);
+        o
+    }
+
+    fn listed(
+        m: &LearnerModel,
+        map: &KnowledgeMap,
+        at: &str,
+        offset: i32,
+    ) -> Vec<(String, ReviewReason)> {
+        m.review_items(map, parse_at(at).unwrap(), offset, DESIRED_RETENTION)
+            .into_iter()
+            .map(|i| (i.id, i.reason))
+            .collect()
+    }
+
+    #[test]
+    fn an_idea_taught_on_an_earlier_local_day_and_never_practised_is_listed() {
+        let map = graph();
+        let unpractised = |id: &str| vec![(id.to_owned(), ReviewReason::Unpractised)];
+
+        // UTC+2: taught at 22:00 local (20:00Z).
+        let m = model(&[check_at("c", "2026-11-03T20:00:00Z", "leaf")]);
+        assert!(!m.node("leaf").unwrap().practised);
+        assert!(
+            listed(&m, &map, "2026-11-03T21:00:00Z", 120).is_empty(),
+            "23:00 the same day"
+        );
+        assert_eq!(
+            listed(&m, &map, "2026-11-04T06:00:00Z", 120),
+            unpractised("leaf"),
+            "08:00 the next day"
+        );
+
+        // UTC+10: taught at 23:30 local. An hour later it is the next local
+        // day while the UTC date has not moved.
+        let m = model(&[check_at("c", "2026-11-03T13:30:00Z", "leaf")]);
+        assert_eq!(
+            listed(&m, &map, "2026-11-03T14:30:00Z", 600),
+            unpractised("leaf")
+        );
+        assert!(
+            listed(&m, &map, "2026-11-03T14:30:00Z", 0).is_empty(),
+            "the same UTC day"
+        );
+
+        // UTC−8: taught at 15:00 local. At 21:00 local the UTC date has
+        // moved on and the local date has not.
+        let m = model(&[check_at("c", "2026-11-03T23:00:00Z", "leaf")]);
+        assert!(listed(&m, &map, "2026-11-04T05:00:00Z", -480).is_empty());
+        assert_eq!(
+            listed(&m, &map, "2026-11-04T05:00:00Z", 0),
+            unpractised("leaf")
+        );
+        assert_eq!(
+            listed(&m, &map, "2026-11-04T08:30:00Z", -480),
+            unpractised("leaf"),
+            "00:30 local on the 4th"
+        );
+    }
+
+    #[test]
+    fn practice_takes_an_idea_off_the_list_until_it_is_due() {
+        let map = graph();
+        let check = check_at("c", "2026-11-03T10:00:00Z", "leaf");
+        for format in [Format::Stream, Format::Set, Format::Exam] {
+            let mut practice = check_at("p", "2026-11-03T11:00:00Z", "leaf");
+            practice.format = format;
+            let m = model(&[check.clone(), practice]);
+            assert!(m.node("leaf").unwrap().practised, "{format:?}");
+            assert!(
+                listed(&m, &map, "2026-11-04T10:00:00Z", 0).is_empty(),
+                "{format:?}"
+            );
+            // Weeks later it has decayed: listed again, as due.
+            assert_eq!(
+                listed(&m, &map, "2026-12-20T10:00:00Z", 0),
+                [("leaf".to_owned(), ReviewReason::Due)],
+                "{format:?}"
+            );
+        }
+        // A second teaching question is not practice.
+        let mut predict = check_at("p", "2026-11-03T11:00:00Z", "leaf");
+        predict.format = Format::Predict;
+        let m = model(&[check, predict]);
+        assert_eq!(
+            listed(&m, &map, "2026-11-04T10:00:00Z", 0),
+            [("leaf".to_owned(), ReviewReason::Unpractised)]
+        );
+    }
+
+    #[test]
+    fn due_ideas_come_first_and_a_due_idea_is_due_even_if_never_practised() {
+        let map = graph();
+        // `x` was taught long ago (due, never practised). The rest were
+        // taught on the 18th and 19th and are still fresh on the 20th.
+        let m = model(&[
+            check_at("x", "2026-11-01T10:00:00Z", "x"),
+            check_at("leaf", "2026-11-18T10:00:00Z", "leaf"),
+            check_at("y", "2026-11-19T09:00:00Z", "y"),
+            check_at("z", "2026-11-19T10:00:00Z", "z"),
+            check_at("mid", "2026-11-19T11:00:00Z", "mid"),
+            check_at("gone", "2026-11-19T11:00:00Z", "gone"),
+        ]);
+        let got = listed(&m, &map, "2026-11-20T10:00:00Z", 0);
+        let got: Vec<(&str, ReviewReason)> = got.iter().map(|(id, r)| (id.as_str(), *r)).collect();
+        // Due first; then the unpractised by dependents (mid has one), then
+        // the longest wait (leaf), then id is never reached here (y before z
+        // by time); the tombstoned node never.
+        assert_eq!(
+            got,
+            [
+                ("x", ReviewReason::Due),
+                ("mid", ReviewReason::Unpractised),
+                ("leaf", ReviewReason::Unpractised),
+                ("y", ReviewReason::Unpractised),
+                ("z", ReviewReason::Unpractised),
+            ]
+        );
+        assert_eq!(
+            m.review_queue(
+                &map,
+                parse_at("2026-11-20T10:00:00Z").unwrap(),
+                DESIRED_RETENTION
+            ),
+            ["x"],
+            "the id queue stays due-only"
+        );
+        assert_eq!(
+            serde_json::to_value(ReviewReason::Unpractised).unwrap(),
+            "unpractised"
+        );
+        assert_eq!(serde_json::to_value(ReviewReason::Due).unwrap(), "due");
     }
 
     #[test]

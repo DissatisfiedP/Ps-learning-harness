@@ -11,6 +11,7 @@ mod focus;
 mod pen;
 #[cfg(target_os = "linux")]
 mod pinch;
+mod reminders;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -133,10 +134,15 @@ async fn learner_nodes(
     blocking(&h, |h| h.learner_nodes()).await
 }
 
-/// Nodes due for review, most depended-on first (arch §4.13).
+/// Home's review block: nodes due for review, most depended-on first, then
+/// nodes taught on an earlier day and never practised (arch §4.13).
+/// `utcOffsetMinutes` is the learner's clock; an absent one reads as UTC.
 #[tauri::command]
-async fn review_queue(h: H<'_>) -> Result<Vec<harness::learner::ReviewItem>> {
-    blocking(&h, |h| h.review_queue()).await
+async fn review_queue(
+    h: H<'_>,
+    utc_offset_minutes: Option<i32>,
+) -> Result<Vec<harness::learner::ReviewItem>> {
+    blocking(&h, move |h| h.review_queue(utc_offset_minutes.unwrap_or(0))).await
 }
 
 /// The Map page's review list for `extract_edges` output (ui-design §7.6).
@@ -1088,7 +1094,7 @@ fn wire_events(harness: &Harness, events: &Events) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     harness::logging::init(harness::logging::Level::INFO);
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Plugin views get their own document and CSP; see VIEW_CSP. Building
         // the document reads the package from disk, so it runs off the main
         // thread like the IO commands.
@@ -1120,7 +1126,12 @@ pub fn run() {
             });
         })
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_dialog::init());
+    // Practice reminders are local notifications, on phones only (`mobile`
+    // is Android or iOS, the targets Cargo.toml gives the plugin to).
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         .setup(|app| {
             let (repo, config) = data_dirs(app)?;
             let harness = Arc::new(Harness::open(&repo, &config)?);
@@ -1144,6 +1155,8 @@ pub fn run() {
             app.manage(harness);
             app.manage(events);
             app.manage(focus);
+            #[cfg(mobile)]
+            app.manage(Arc::new(reminders::Reminders::new(&config)));
             // WebKitGTK would magnify the whole app on a touchpad pinch; the
             // page (the Map) gets the pinch instead.
             #[cfg(target_os = "linux")]
@@ -1268,6 +1281,8 @@ pub fn run() {
             image_set_remove,
             focus_dnd_support,
             focus_dnd,
+            reminders::reminder_support,
+            reminders::reminders_sync,
         ])
         .build(tauri::generate_context!())
         .expect("failed to start P's Learning Harness")

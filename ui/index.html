@@ -442,6 +442,21 @@
           <label><input type="checkbox" data-focus="breaks" /> Break nudge every 50 min</label>
         </div>
       </section>
+      <section class="settings-section" id="reminders-section" aria-labelledby="reminders-heading" hidden>
+        <h2 id="reminders-heading">Reminders</h2>
+        <div class="reminder-choice">
+          <label class="reminder-row">
+            <span>Practice reminders</span>
+            <input type="range" id="reminder-level" min="0" max="3" step="1" value="0" aria-valuetext="Off" />
+            <output id="reminder-word" for="reminder-level">Off</output>
+          </label>
+          <label class="reminder-row" id="reminder-time-row" hidden>
+            <span>Time</span>
+            <input type="time" id="reminder-time" value="18:00" />
+          </label>
+          <p class="field-error" id="reminder-error" role="status"></p>
+        </div>
+      </section>
       <section class="settings-section" aria-labelledby="libraries-heading">
         <h2 id="libraries-heading">Libraries</h2>
         <p class="help">Folders of references every agent can search: exam guides, question banks, notes. Only their text syncs; the copied originals stay on the device that imported them.</p>

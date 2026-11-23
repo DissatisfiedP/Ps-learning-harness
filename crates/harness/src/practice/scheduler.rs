@@ -9,10 +9,13 @@
 //!
 //! 0. an open misconception (a structural miss not yet repaired);
 //! 1. due: retrievability below the desired retention;
-//! 2. weak: a third or more of its reviews were lapses;
-//! 3. a layer not yet demonstrated;
-//! 4. no evidence at all;
-//! 5. everything else (keeping it fresh).
+//! 2. not practised yet: graded in teaching only (a check is answered
+//!    seconds after the explanation, so its first retrieval after a gap is
+//!    still owed);
+//! 3. weak: a third or more of its reviews were lapses;
+//! 4. a layer not yet demonstrated;
+//! 5. no evidence at all;
+//! 6. everything else (keeping it fresh).
 //!
 //! Within a class the node others depend on through a load-bearing
 //! `requires` edge comes first, then the lowest R. Mixing beats blocking, so
@@ -265,19 +268,21 @@ struct Ranked {
 
 fn classify(node: Option<&NodeState>, now: DateTime<Utc>) -> (u8, &'static str, f64) {
     let Some(n) = node else {
-        return (4, "new", 0.0);
+        return (5, "new", 0.0);
     };
     let r = n.retrievability(now);
     if n.open_misconceptions().next().is_some() {
         (0, "misconception", r)
     } else if r < DESIRED_RETENTION {
         (1, "due", r)
+    } else if !n.practised {
+        (2, "unpractised", r)
     } else if n.lapses > 0 && n.lapses * 3 >= n.reviews {
-        (2, "weak", r)
+        (3, "weak", r)
     } else if !(n.layers.recall && n.layers.discrimination && n.layers.composition) {
-        (3, "layer", r)
+        (4, "layer", r)
     } else {
-        (5, "review", r)
+        (6, "review", r)
     }
 }
 
@@ -701,6 +706,42 @@ mod tests {
             (plan.target.as_str(), plan.why.as_str()),
             ("power", "misconception")
         );
+    }
+
+    #[test]
+    fn an_idea_graded_only_in_teaching_comes_after_due_and_before_the_rest() {
+        let map = graph();
+        let taught = Taught::default();
+        // Day 40. `velocity` was practised on day 1 (due by now); `limit`
+        // passed a teaching check yesterday; `power` was practised yesterday
+        // (one layer shown); `deriv` has no record and the most dependents.
+        let mut check = outcome("c", 39, "limit", Layer::Recall, Verdict::Correct);
+        check.format = Format::Check;
+        let mut log = vec![
+            outcome("v", 1, "velocity", Layer::Recall, Verdict::Correct),
+            check,
+            outcome("p", 39, "power", Layer::Recall, Verdict::Correct),
+        ];
+        let why = |log: &[Outcome], picked: &[&str]| {
+            let m = model(log);
+            let state = PracticeState {
+                picked: picked.iter().map(|id| (*id).to_owned()).collect(),
+                ..Default::default()
+            };
+            let plan = plan_next(&ctx(&map, &m, &taught, &state, 40), &[]).unwrap();
+            (plan.target, plan.why)
+        };
+        let got = |target: &str, why: &str| (target.to_owned(), why.to_owned());
+        // Nothing picked (Home's Practise): what is due still leads.
+        assert_eq!(why(&log, &[]), got("velocity", "due"));
+        // Without it, the idea never practised beats a missing layer and an
+        // idea with no record, whatever their dependents.
+        let rest = ["limit", "power", "deriv"];
+        assert_eq!(why(&log, &rest), got("limit", "unpractised"));
+        // One practice problem later it is an ordinary idea again.
+        log.push(outcome("l", 39, "limit", Layer::Recall, Verdict::Correct));
+        assert_eq!(why(&log, &rest), got("limit", "layer"));
+        assert_eq!(why(&log, &["power", "deriv"]), got("power", "layer"));
     }
 
     #[test]

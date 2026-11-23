@@ -25,6 +25,7 @@ pub mod plugins;
 pub mod practice;
 mod prompts;
 pub mod proposals;
+pub mod reminders;
 pub mod replay;
 pub mod secrets;
 mod sessions;
@@ -456,15 +457,61 @@ impl Harness {
         Ok(learner::load_with(&self.repo, &map)?.views(chrono::Utc::now()))
     }
 
-    /// The review queue (architecture §4.13): nodes whose R is below the
-    /// desired retention (0.9), the most depended-on (load-bearing
-    /// `requires` out-degree) first, then lowest R.
-    pub fn review_queue(&self) -> Result<Vec<learner::ReviewItem>, Error> {
+    /// What Home's review block lists (architecture §4.13). First the due
+    /// nodes: R below the desired retention (0.9), the most depended-on
+    /// (load-bearing `requires` out-degree) first, then lowest R. Then the
+    /// nodes taught on an earlier day of the learner's and never practised.
+    /// `utc_offset_minutes` is the learner's clock (local = UTC + offset).
+    pub fn review_queue(&self, utc_offset_minutes: i32) -> Result<Vec<learner::ReviewItem>, Error> {
         let map = knowledge::load(&self.repo)?;
         Ok(learner::load_with(&self.repo, &map)?.review_items(
             &map,
             chrono::Utc::now(),
+            utc_offset_minutes,
             learner::DESIRED_RETENTION,
+        ))
+    }
+
+    /// The practice reminders to schedule now ([`reminders::plan`]) for
+    /// what [`Self::review_queue`] lists or will come to list: every live
+    /// node with graded answers joins when it falls due, or, while it has
+    /// not been practised, at the start of the day after its last answer if
+    /// that comes first.
+    pub fn reminders(
+        &self,
+        level: u8,
+        hour: u32,
+        minute: u32,
+        utc_offset_minutes: i32,
+        last_fired: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Vec<reminders::Reminder>, Error> {
+        let map = knowledge::load(&self.repo)?;
+        let model = learner::load_with(&self.repo, &map)?;
+        let entries: Vec<reminders::Entry> = model
+            .nodes()
+            .filter(|(id, _)| !map.is_tombstoned(id))
+            .filter_map(|(id, s)| {
+                let due_at = s.due();
+                let joins_at = if s.practised {
+                    due_at
+                } else {
+                    due_at.min(s.practice_from(utc_offset_minutes))
+                };
+                Some(reminders::Entry {
+                    title: map.node(id)?.title.clone(),
+                    due_at,
+                    joins_at,
+                })
+            })
+            .collect();
+        Ok(reminders::plan(
+            &entries,
+            level,
+            hour,
+            minute,
+            utc_offset_minutes,
+            last_fired,
+            chrono::Utc::now(),
         ))
     }
 

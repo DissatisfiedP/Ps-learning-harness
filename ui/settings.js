@@ -2,7 +2,7 @@
 // mode, and the theme override (the Sync section lives in sync.js). Statuses are inline
 // (role="status") next to the control that caused them and persist until the next action in that group.
 
-import { call, message } from './api.js';
+import { available, call, message } from './api.js';
 import { escapeHtml } from './markdown.js';
 import { initPluginSettings } from './pluginui.js';
 import { dndSupport, focusPref, setFocusPref } from './focus.js';
@@ -72,6 +72,7 @@ export function initSettings(h) {
   });
   writingStyleSave?.addEventListener('click', saveWritingStyle);
   renderDndRow();
+  initReminders();
   initSections('providers', 'sync');
   initLibrarySettings();
   initImageSetSettings();
@@ -138,6 +139,108 @@ async function renderDndRow() {
   document.getElementById('focus-dnd-label').textContent = backend
     ? `Silence notifications in sessions (${backend})`
     : 'Silence notifications in sessions';
+}
+
+// ---------- practice reminders (phones only) ----------
+
+const REMINDER_KEYS = { level: 'lh.reminders.level', time: 'lh.reminders.time' };
+/** The slider's levels: how far apart reminders are (0 = none). */
+const REMINDER_WORDS = ['Off', 'Weekly', 'Every few days', 'Daily'];
+const REMINDER_TIME = '18:00';
+
+const reminderEls = {
+  section: document.getElementById('reminders-section'),
+  level: document.getElementById('reminder-level'),
+  word: document.getElementById('reminder-word'),
+  timeRow: document.getElementById('reminder-time-row'),
+  time: document.getElementById('reminder-time'),
+  error: document.getElementById('reminder-error'),
+};
+
+/** UI-only preferences (localStorage, like the focus ones); default off, 18:00. */
+function reminderPrefs() {
+  let level = 0;
+  let time = REMINDER_TIME;
+  try {
+    const n = Number.parseInt(localStorage.getItem(REMINDER_KEYS.level) ?? '', 10);
+    if (n >= 0 && n < REMINDER_WORDS.length) level = n;
+    const t = localStorage.getItem(REMINDER_KEYS.time) ?? '';
+    if (/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) time = t;
+  } catch {
+    // Storage unavailable: the defaults.
+  }
+  return { level, time };
+}
+
+function setReminderPref(name, value) {
+  try {
+    localStorage.setItem(REMINDER_KEYS[name], String(value));
+  } catch {
+    // Not persisted; the choice still applies until the app closes.
+  }
+}
+
+let reminderSupport = null;
+
+/** Whether this device can remind (phones only); asked once. */
+function reminderSupported() {
+  reminderSupport ??= available ? call('reminder_support').then(Boolean, () => false) : Promise.resolve(false);
+  return reminderSupport;
+}
+
+/** Re-plans the device's reminders for the stored choice; rejects with what went wrong. */
+function scheduleReminders() {
+  const { level, time } = reminderPrefs();
+  return call('reminders_sync', { level, time, utcOffsetMinutes: -new Date().getTimezoneOffset() });
+}
+
+/**
+ * Home was shown or the app went to the background: what is due has moved on,
+ * so plan again. Fire-and-forget; nothing happens with reminders off or on a
+ * device that cannot remind.
+ */
+export async function refreshReminders() {
+  if (!(await reminderSupported()) || reminderPrefs().level === 0) return;
+  scheduleReminders().catch((e) => console.warn('reminders_sync:', message(e)));
+}
+
+function showReminderLevel(level) {
+  reminderEls.word.textContent = REMINDER_WORDS[level];
+  reminderEls.level.setAttribute('aria-valuetext', REMINDER_WORDS[level]);
+  reminderEls.timeRow.hidden = level === 0;
+}
+
+/** After a change in the row: schedule for the stored choice and show a failure beside the control. */
+async function applyReminders() {
+  reminderEls.error.textContent = '';
+  try {
+    await scheduleReminders();
+  } catch (e) {
+    reminderEls.error.textContent = message(e);
+  }
+}
+
+/** The row group stays hidden unless the device can remind. */
+async function initReminders() {
+  if (!(await reminderSupported())) return;
+  const { level, time } = reminderPrefs();
+  reminderEls.level.value = String(level);
+  reminderEls.time.value = time;
+  showReminderLevel(level);
+  reminderEls.section.hidden = false;
+  reminderEls.level.addEventListener('input', () => showReminderLevel(Number(reminderEls.level.value)));
+  reminderEls.level.addEventListener('change', () => {
+    const chosen = Number(reminderEls.level.value);
+    showReminderLevel(chosen);
+    setReminderPref('level', chosen);
+    applyReminders();
+  });
+  reminderEls.time.addEventListener('change', () => {
+    // A cleared field keeps the time already stored.
+    if (!reminderEls.time.value) return;
+    setReminderPref('time', reminderEls.time.value.slice(0, 5));
+    applyReminders();
+  });
 }
 
 // ---------- appearance ----------

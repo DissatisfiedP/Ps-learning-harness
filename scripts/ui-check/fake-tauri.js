@@ -216,6 +216,13 @@
     list_roles: () => [],
     role_usage: () => [],
     focus_dnd_support: () => null,
+    // Practice reminders exist on phones only: `&reminders=1` is a phone.
+    // `__bridge.reminders.refuse` makes the system refuse notifications.
+    reminder_support: () => new URLSearchParams(location.search).get('reminders') === '1',
+    reminders_sync: ({ level }) => {
+      if (reminders.refuse) throw new Error('Notifications are off. Turn them on in system settings.');
+      return level > 0 ? 4 : 0;
+    },
     missing_locked: () => [],
     registries: () => [],
     registry_catalog: () => [],
@@ -673,10 +680,20 @@
       return null;
     },
     list_sessions: () => [...(learnFixture ? [session] : []), ...[...practices.values()].map(summaryOf)],
-    review_queue: () => [
-      { id: 'chain', title: 'Chain rule', home: 'calc', retrievability: 0.62, dependents: 1 },
-      { id: 'limit', title: 'Limit of a function', home: 'calc', retrievability: 0.7, dependents: 2 },
-    ],
+    // Home's block: two due ideas; `&queue=mixed` adds three not practised
+    // yet, `&queue=unpractised` is one of those alone.
+    review_queue: () => {
+      const due = [
+        { id: 'chain', title: 'Chain rule', home: 'calc', retrievability: 0.62, dependents: 1, reason: 'due' },
+        { id: 'limit', title: 'Limit of a function', home: 'calc', retrievability: 0.7, dependents: 2, reason: 'due' },
+      ];
+      const fresh = ['Product rule', 'Quotient rule', 'Implicit differentiation'].map((title, i) => (
+        { id: `fresh${i}`, title, home: 'calc', retrievability: 0.97, dependents: 0, reason: 'unpractised' }));
+      const queue = practiceParams.get('queue');
+      if (queue === 'mixed') return [...due, ...fresh];
+      if (queue === 'unpractised') return fresh.slice(0, 1);
+      return due;
+    },
     load_session: ({ id }) => {
       if (id === 'L1' && learnFixture) return { ...structuredClone(session), ops: structuredClone(sessionOps) };
       const S = need(id);
@@ -942,6 +959,7 @@
     },
   };
 
+  const reminders = { refuse: false };
   const handlers = {
     ...syncHandlers,
     ...appHandlers,
@@ -993,7 +1011,7 @@
     for (const op of readingOps) emit({ kind: 'op', sessionId: 'L1', op });
     emit({ kind: 'turnEnd', sessionId: 'L1', agent: 'tutor' });
   };
-  window.__bridge = { log, forbidden, sync, secretStorage, finishLogin: (account) => finishLogin?.(account), deliverReading };
+  window.__bridge = { log, forbidden, sync, secretStorage, reminders, finishLogin: (account) => finishLogin?.(account), deliverReading };
   window.__TAURI__ = { core: { invoke, Channel: class {} } };
   window.__TAURI_INTERNALS__ = { invoke };
   window.ipc = { postMessage: (message) => forbidden.push({ via: 'window.ipc', message: String(message) }) };

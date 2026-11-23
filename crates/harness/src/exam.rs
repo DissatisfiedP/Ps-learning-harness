@@ -1098,6 +1098,7 @@ mod tests {
             reviews: 3,
             lapses: 0,
             level_reached: None,
+            practised: true,
         }
     }
 
