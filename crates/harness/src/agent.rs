@@ -3760,8 +3760,13 @@ fn carry_over(ops: &[Op]) -> String {
 /// Why a section may not close yet, or `Ok` when its gates are met: a known
 /// section needs one passing check at its target level until a miss refutes
 /// it (§4); every other section needs every node passed *and* one passing
-/// check at the target level (§2). Older sections have no level, so the
-/// level rule can't apply to them.
+/// check at the target level (§2). That check must also be a re-check of an
+/// idea checked earlier in the session
+/// ([`SessionState::section_rechecked_at`]): the first check of an idea
+/// follows its explanation at once and shows little. A known section taught
+/// nothing here, and a merge's revision section re-checks ideas taught days
+/// ago, so both are exempt. Older sections have no level, so the level rules
+/// can't apply to them.
 fn close_problems(state: &SessionState, section: &Section) -> Result<(), String> {
     let known = section.assumed_known && !state.known_refuted.contains(&section.id);
     if !known {
@@ -3785,6 +3790,18 @@ fn close_problems(state: &SessionState, section: &Section) -> Result<(), String>
                     "no passing check in this section is at `{}` or above, its target level",
                     target.as_str()
                 ));
+            }
+            if !known && !section.revision && !state.section_rechecked_at(section, target) {
+                let level = target.as_str();
+                return Err(if section.node_ids.len() > 1 {
+                    format!(
+                        "no passing check at `{level}` or above is a delayed re-check yet: each was its idea's first check, or came straight after it. The section closes on a delayed re-check: a fresh question at `{level}` or above on an idea of this section that was checked earlier, with at least one other question answered in between"
+                    )
+                } else {
+                    format!(
+                        "the only passing check at `{level}` or above was the idea's first check, asked right after it was taught. The section closes on a re-check: one more fresh question at `{level}` or above on it, in a new case"
+                    )
+                });
             }
         }
         None if known && !section.node_ids.iter().any(|n| state.node_passed(n)) => {
@@ -4159,15 +4176,19 @@ mod tests {
         }
     }
 
-    /// A passing check at `level` on `node`.
+    /// A passing check at `level` on `node`, answered after every check
+    /// already in `state`.
     fn passed(state: &mut SessionState, node: &str, level: Option<Level>) {
+        let place = state.answered_order.len() as u32 + 1;
+        let question_id = format!("q{place}-{node}");
+        state.answered_order.insert(question_id.clone(), place);
         state
             .checks
             .entry(node.to_owned())
             .or_default()
             .push(crate::state::CheckVerdict {
                 node_id: node.to_owned(),
-                question_id: format!("q-{node}-{}", level.map_or("none", Level::as_str)),
+                question_id,
                 verdict: "correct".into(),
                 level,
             });
@@ -4182,7 +4203,8 @@ mod tests {
         passed(&mut state, "n2", Some(Level::Explain));
         let why = close_problems(&state, &section).unwrap_err();
         assert!(why.contains("`use`"), "the refusal names the level: {why}");
-        // One check at the target level is enough.
+        // A later check of n1 at the target level closes it: n2's check lies
+        // between it and n1's first.
         passed(&mut state, "n1", Some(Level::Use));
         assert!(close_problems(&state, &section).is_ok());
 
@@ -4202,6 +4224,54 @@ mod tests {
                 .unwrap_err()
                 .contains("no passing check")
         );
+    }
+
+    #[test]
+    fn the_target_level_check_must_be_a_delayed_recheck() {
+        // Each idea checked once at the target level, straight after it was
+        // taught: nothing shows the learner still holds it a step later.
+        let mut state = teach_state();
+        let section = state.current_section().unwrap().clone();
+        passed(&mut state, "n1", Some(Level::Use));
+        passed(&mut state, "n2", Some(Level::Use));
+        let why = close_problems(&state, &section).unwrap_err();
+        assert!(why.contains("delayed re-check"), "{why}");
+        assert!(why.contains("`use`"), "the refusal names the level: {why}");
+
+        // Asking n2 again at once puts nothing between its two checks.
+        let mut at_once = state.clone();
+        passed(&mut at_once, "n2", Some(Level::Use));
+        assert!(close_problems(&at_once, &section).is_err());
+        // n1 again does: n2's check was answered in between.
+        passed(&mut state, "n1", Some(Level::Use));
+        assert!(close_problems(&state, &section).is_ok());
+
+        // A re-check below the target level is not the exit.
+        let mut low = teach_state();
+        passed(&mut low, "n1", Some(Level::Use));
+        passed(&mut low, "n2", Some(Level::Use));
+        passed(&mut low, "n1", Some(Level::Explain));
+        assert!(close_problems(&low, &section).is_err());
+
+        // A section of one idea has nothing to put in between: its second
+        // check at the level is enough, its first is not.
+        let mut one = teach_state();
+        one.plan.as_mut().unwrap().sections[0].node_ids = vec!["n1".into()];
+        let section = one.current_section().unwrap().clone();
+        passed(&mut one, "n1", Some(Level::Use));
+        let why = close_problems(&one, &section).unwrap_err();
+        assert!(why.contains("one more fresh question"), "{why}");
+        passed(&mut one, "n1", Some(Level::Use));
+        assert!(close_problems(&one, &section).is_ok());
+
+        // A merge's revision section re-checks ideas taught in other
+        // sessions: the first check here is already the delayed one.
+        let mut merge = teach_state();
+        merge.plan.as_mut().unwrap().sections[0].revision = true;
+        let section = merge.current_section().unwrap().clone();
+        passed(&mut merge, "n1", Some(Level::Use));
+        passed(&mut merge, "n2", Some(Level::Use));
+        assert!(close_problems(&merge, &section).is_ok());
     }
 
     #[test]

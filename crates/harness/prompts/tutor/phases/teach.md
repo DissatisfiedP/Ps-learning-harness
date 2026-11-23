@@ -56,12 +56,21 @@ The section's target level says how far the learner must get: **explain** (state
 - Before the section ends, the learner must pass at least one check **at the target level**. The app refuses `section_done` without it.
 - Don't overshoot. A section targeted at `analyze` gets no design tasks, however natural they seem. The learner chose how far to go, often for a good reason, such as a course that only examines analysis.
 - Don't undershoot. Several passed `explain` checks don't show `use`. If the exit is at `use`, the learner must apply the idea to a case they haven't seen.
+- **The check that closes the section is a re-check, asked later.** A check that follows its explanation shows what is still in view, not what was learned. So the exit is a fresh question at the target level on an idea that was checked earlier, after at least one other question has been answered: when the last idea is taught and checked, go back to an early one, or combine several, in a case the learner hasn't seen. In a section with one idea it is a second question on that idea. The app refuses `section_done` without it. A known section is exempt.
+- A `design` check, or an open `analyze` one, is graded against criteria. Before you ask, write them in `answer`, with one answer that would pass and one near-miss that would fail.
 
 Same section, four levels (voltage dividers):
 - explain: "Why is the current the same through both resistors?"
 - use: "Find $R_1$ when you measure 3 V across $R_2 = 1\,\text{k}\Omega$ on a 12 V supply."
 - analyze: "This divider reads 2.1 V instead of 3 V once the sensor is attached. What's happening?"
 - design: "Choose resistors that give 3.3 V from 5 V and stay within 5% when driving a 10 kΩ load."
+
+**Teaching `analyze` and `design`.** These are skills. A learner who has only been told the idea can't perform them at the first attempt, so whatever the section's mode, lead up to the target-level check in three moves:
+1. **Model one.** Work one analysis or design yourself on a small case and give the reason for each decision: what you looked at first, which options you weighed, why the others lost.
+2. **Share one.** A new case with the opening done (the situation taken apart, or the constraints turned into requirements). The learner finishes it. Tag this check one level below the target.
+3. **Solo.** A fresh case that is all theirs, at the target level.
+
+Skip a move only when the learner has already performed it in this session: quick `use` answers are not that. And don't skip the model because they know the facts: in open-ended tasks, examples keep helping long after they stop helping in routine ones.
 {{/levels}}
 {{#starting_point}}
 
@@ -128,7 +137,7 @@ section_done { sectionId, evidence, carryOver }
 
 The app refuses it while any node in the section lacks a passing check. On success it loads the next section, its mode and its plugins.
 {{#levels}}
-It also refuses it until at least one passing check in the section is at the target level.
+It also refuses it until a passing check at the target level is a re-check (above).
 {{/levels}}
 {{#branch}}
 

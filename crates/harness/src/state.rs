@@ -486,6 +486,12 @@ pub struct SessionState {
     pub completed_sections: Vec<String>,
     /// nodeId -> passing checks seen so far.
     pub checks: BTreeMap<String, Vec<CheckVerdict>>,
+    /// questionId -> the question's place among the session's answered
+    /// `question_ask` calls (1 = the first answered; a question set aside
+    /// has none). Derived at replay and read only by the delayed re-check
+    /// gate ([`Self::section_rechecked_at`]), so the UI never gets it.
+    #[serde(skip)]
+    pub answered_order: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_call: Option<PendingCall>,
     /// Done job results not yet delivered into the conversation.
@@ -657,6 +663,32 @@ impl SessionState {
                 verdicts
                     .iter()
                     .any(|c| c.verdict == "correct" && c.level.is_some_and(|l| l >= level))
+            })
+        })
+    }
+
+    /// Whether some passing check in `section` at `level` or above is a
+    /// *re-check*: its node had an earlier answered check, and, when the
+    /// section has several nodes, at least one other question was answered
+    /// between the two. A check asked in the turn that explained its idea
+    /// measures what is still in view, not what was learned (Soderstrom &
+    /// Bjork 2015), so the section's exit rests on a second, later look. A
+    /// one-node section has nothing to put in between: there any later check
+    /// of the node counts.
+    pub fn section_rechecked_at(&self, section: &Section, level: Level) -> bool {
+        let gap = if section.node_ids.len() > 1 { 2 } else { 1 };
+        let place = |c: &CheckVerdict| self.answered_order.get(&c.question_id).copied();
+        section.node_ids.iter().any(|id| {
+            let Some(verdicts) = self.checks.get(id) else {
+                return false;
+            };
+            let Some(first) = verdicts.iter().filter_map(place).min() else {
+                return false;
+            };
+            verdicts.iter().any(|c| {
+                c.verdict == "correct"
+                    && c.level.is_some_and(|l| l >= level)
+                    && place(c).is_some_and(|at| at >= first + gap)
             })
         })
     }

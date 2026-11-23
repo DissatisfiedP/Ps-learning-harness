@@ -162,7 +162,7 @@ Tools are scoped by agent and phase. A tool that is absent is never described to
 | `plan_change_request` | tutor: teach | `{ reason: learner \| missing-foundation \| ahead \| detour \| probe-wrong, evidence, learnerWords? }` → ack; the planner's answer arrives as a message |
 | `plugin_request` | tutor: measure, teach | `{ plugin, reason }` → granted, "already active", or refused (unknown, turned off by the learner, not on this platform, limit of three). For a plugin the device can't run yet but could (listed by a cached registry index for this platform and not installed, or built in and waiting for consent): a `pluginOffer` op, and the result tells the tutor the learner is being asked; refused if the learner already declined it there. The device shows the consent screen from `sessionState.installOffers` (`action: install \| enable`); the decision (`resolve_install_offer`) grants the plugin or records the refusal, and reaches the tutor as a `[plan update]` message when no question is open |
 | `plugin_search` | planner; tutor: measure | `{ query }` → JSON array of up to five matches the device can't use yet (every whitespace-separated term must appear in id, title, description or use_when; only entries listing this device's platform): built-ins waiting for consent (`builtIn: true`), then uninstalled plugins from the configured registries' cached indexes (`registry`), each with `id`, `title`, `description`, `useWhen`, `avoidWhen`, `platforms`, `permissions`, `version`; or a one-line "no plugin matches" message. Read-only; never fetches; installing or allowing is the learner's action |
-| `section_done` | tutor: teach | `{ sectionId, evidence, carryOver }`; refused while a section node lacks a passing check. With `levels`: also needs one passing check at `level ≥ targetLevel`. A known section closes on one passing check at its target level. In a branched session the next section is the next one of its own track; after its last, a track that feeds a merge gets a hand-off instruction instead of the plain close |
+| `section_done` | tutor: teach | `{ sectionId, evidence, carryOver }`; refused while a section node lacks a passing check. With `levels`: also needs one passing check at `level ≥ targetLevel`, and that check must be a delayed re-check: its node has an earlier answered check and, in a section of several nodes, at least one other question was answered between the two (a known section and a merge's revision section are exempt). A known section closes on one passing check at its target level. In a branched session the next section is the next one of its own track; after its last, a track that feeds a merge gets a hand-off instruction instead of the plain close |
 | `session_end` | tutor: teach, close | `{}`. After the last `section_done` the phase is Close and the tutor writes the close, then calls it. In a branched session the result adds what happens next: the merge session was created (this was the last input) or which branches it still waits for |
 | `hunt_send` | tutor: teach | `{ sectionId, question, lookAt: [{ kind: forum \| datasheet \| lecture \| video \| paper \| docs \| person, venue?, why }], bringBack: [string] }`; `huntId` is the call id. Refused unless the current section's hunt is available, enabled, not skipped, and has had no `huntSend` yet. Listed in every Teach turn; what the model is *told* about hunts arrives only with `hunt_active` |
 | `debrief_record` | tutor: teach | `{ huntId, claims: [{ claim, source?, verdict: correct \| partial \| wrong \| tip \| offroute, note, attribution?, scope? }] }`; refused without a `huntReturn` for that `huntId`; teaching questions in a hunted section are refused until it's recorded. Listed in every Teach turn, described with `hunt_active` |
@@ -243,16 +243,16 @@ The learner's attachments are readable through `file_find` / `file_read`: home, 
 | `shared/voice.md` | 170 | `tutor/base.md` | 1450 |
 | `shared/writing.md` | 600 | | |
 | `shared/accuracy.md` | 174 | `tutor/phases/measure.md` | 1955 |
-| `shared/learner-signals.md` | 406 | `tutor/phases/teach.md` | 2040 |
-| `shared/questions.md` | 1050 | `tutor/hunt.md` | 690 |
-| `shared/formatting.md` | 225 | `tutor/modes/argument.md` | 463 |
+| `shared/learner-signals.md` | 406 | `tutor/phases/teach.md` | 2330 |
+| `shared/questions.md` | 1080 | `tutor/hunt.md` | 690 |
+| `shared/formatting.md` | 225 | `tutor/modes/argument.md` | 595 |
 | `shared/learner-files.md` | 228 | `tutor/modes/fact.md` | 378 |
-| `shared/workspace.md` | 122 | `tutor/modes/mechanism.md` | 835 |
+| `shared/workspace.md` | 122 | `tutor/modes/mechanism.md` | 885 |
 | `shared/library.md` | 250 | | |
 | `shared/writing-style.md` | 130 | | |
-| `planner/base.md` | 2490 | `tutor/modes/perceptual.md` | 370 |
-| `planner/exam.md` | 510 | `tutor/modes/procedure.md` | 483 |
-| `coach/base.md` | 2050 | | |
+| `planner/base.md` | 2490 | `tutor/modes/perceptual.md` | 475 |
+| `planner/exam.md` | 510 | `tutor/modes/procedure.md` | 530 |
+| `coach/base.md` | 2085 | | |
 | `compaction.md` | 288 | `jobs/researcher.md` | 1021 |
 | `jobs/graph-builder.md` | 1902 | `jobs/topic-splitter.md` | 198 |
 | `jobs/problem-checker.md` | 244 | `jobs/demo-builder.md` | 367 (302 + the moved demo brief rules) |
@@ -283,3 +283,5 @@ Raised on 2026-11-15 for install offers: `tutor/phases/measure.md` 1655 → 1840
 Raised on 2026-11-16 for explanations in standard English prose, after two real sessions (probe feedback as dense paragraphs with drifting pronouns; a probe whose prompt corrected itself mid-sentence and described a circuit in words with the circuit plugin installed): added `shared/writing.md` at 600 (clearer sentences at the same depth: a stated subject, repeat the noun, one name per thing, no note form; prose rather than bullets or numbered steps; a before/after pair), composed for the tutor and the coach; `shared/voice.md` 150 → 170 (cutting filler is not cutting clarity); `shared/formatting.md` 216 → 225 (explanation stays in paragraphs); `shared/questions.md` 810 → 1050 (every field is final copy, show a figure instead of describing it, `explanation` is learner-facing); `tutor/base.md` 1365 → 1450 (working vocabulary stays out of learner text); `tutor/phases/measure.md` 1840 → 1955 (the installed-plugin catalog, what to write after a probe answer); `tutor/phases/teach.md` 2025 → 2040 (the cycle example in full sentences); `tutor/modes/mechanism.md` 460 → 835 (already 806 since the checkable-steps rewrite; now the derived example as paragraphs).
 
 Added on 2026-11-16 for the learner's own writing instructions: `shared/writing-style.md` at 130 (the learner's text is not counted).
+
+Raised on 2026-11-24 after the review of the teaching research (`docs/learning-system.md` §13): `tutor/phases/teach.md` 2040 → 2330 (the exit check is a delayed re-check; how to teach `analyze` and `design`: model one, share one, solo; criteria and two anchors for open checks), `shared/questions.md` 1050 → 1080 (an `explain` check that asks for the learner's own example), `tutor/modes/mechanism.md` 835 → 885 (two cases side by side before the rule), `tutor/modes/procedure.md` 483 → 530 (named subgoals in the worked example), `tutor/modes/perceptual.md` 370 → 475 (mark the deciding feature on the picture; interleave what can be confused), `tutor/modes/argument.md` 463 → 595 (the learner writes the objection and the reply first; argue it out; source a document before weighing it; criteria in the prompt), `coach/base.md` 2050 → 2085 (two anchors with a design rubric).

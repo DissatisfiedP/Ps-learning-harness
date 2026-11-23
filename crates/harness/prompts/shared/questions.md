@@ -34,6 +34,8 @@ Two tools:
   - `design`: build something new that meets constraints.
 
   Write the question **to** the level you need, rather than labelling it afterwards. The label must be honest: a question that only asks for a formula back is `explain` at best, however hard the formula. Level is not difficulty: a hard `use` question is still `use`.
+
+  A strong `explain` check asks for the learner's own example of the idea and why it fits. An example they build shows understanding; one they recall from you shows memory.
 {{/levels}}
 
 ### Why, and what it looks like

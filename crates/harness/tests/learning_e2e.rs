@@ -1094,7 +1094,8 @@ async fn a_hunt_in_an_earlier_section_stays_finished() {
 
     h.hunt_skip(&id, "h1").await.unwrap();
 
-    // The pass closes section 1; section 2's hunt is sent in the same turn.
+    // The pass is the idea's first check: the section closes on a second
+    // one. Its pass closes section 1; section 2's hunt is sent in that turn.
     script.push(
         "tutor",
         Reply::Calls(
@@ -1106,9 +1107,30 @@ async fn a_hunt_in_an_earlier_section_stays_finished() {
                     json!({ "questionId": "q1", "verdict": "correct", "note": "exact" }),
                 ),
                 (
+                    "q1b",
+                    "question_ask",
+                    json!({ "role": "check", "level": "use", "nodeId": NODE, "format": "free",
+                        "prompt": "With 9 V across 2 kΩ and 1 kΩ, what is across the 1 kΩ?",
+                        "answer": "3 V" }),
+                ),
+            ],
+        ),
+    );
+    h.answer(&id, "q1", answer("3 V")).await.unwrap();
+    script.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![
+                (
+                    "v1b",
+                    "verdict_record",
+                    json!({ "questionId": "q1b", "verdict": "correct", "note": "exact" }),
+                ),
+                (
                     "d1",
                     "section_done",
-                    json!({ "sectionId": "s1", "evidence": "q1 correct at use", "carryOver": "-" }),
+                    json!({ "sectionId": "s1", "evidence": "q1 and q1b correct at use", "carryOver": "-" }),
                 ),
             ],
         ),
@@ -1130,7 +1152,7 @@ async fn a_hunt_in_an_earlier_section_stays_finished() {
         ),
     );
     script.push("tutor", Reply::Text("Section 2 starts with its own hunt."));
-    h.answer(&id, "q1", answer("3 V")).await.unwrap();
+    h.answer(&id, "q1b", answer("3 V")).await.unwrap();
     h.wait_background(&id).await;
 
     let st = h.session_state(&id).unwrap();

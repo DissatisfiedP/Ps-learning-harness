@@ -411,7 +411,7 @@ pub fn tutor_tools(phase: Phase, workspace: bool) -> Vec<ToolSpec> {
             t.push(debrief_record());
             t.push(tool(
                 "section_done",
-                "Close the current section. Refused while any node in it lacks a passing check, and until one passing check is at the section's target level.",
+                "Close the current section. Refused while any node in it lacks a passing check, and until one passing check at the section's target level is a re-check: a fresh question on an idea checked earlier, with another question answered in between (a one-idea section: its second check).",
                 json!({
                     "sectionId": { "type": "string" },
                     "evidence": { "type": "string" },

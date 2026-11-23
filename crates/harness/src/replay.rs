@@ -143,6 +143,13 @@ pub fn replay_state(ops: &[Op]) -> SessionState {
                         // in the result.
                         "question_ask" => {
                             if let Ok(v) = serde_json::from_str::<Value>(&result.content) {
+                                // The question's place among the answered
+                                // ones, for the delayed re-check gate; a
+                                // question set aside was never answered.
+                                if v.get("setAside").and_then(Value::as_bool) != Some(true) {
+                                    let place = s.answered_order.len() as u32 + 1;
+                                    s.answered_order.entry(t.call_id.clone()).or_insert(place);
+                                }
                                 if let Some(c) = v.get("confidence").and_then(Value::as_u64) {
                                     confidences.insert(t.call_id.clone(), c as u32);
                                 }

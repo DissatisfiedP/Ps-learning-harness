@@ -466,6 +466,19 @@ async fn answer_mode_grades_through_the_view_and_never_records_a_verdict() {
         "q3"
     );
     h.set_plugin_enabled("circuit", true).unwrap();
+    // Graded correct: the idea's later passing check, which the section's
+    // exit needs (a first check alone doesn't close it).
+    s.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![(
+                "v3",
+                "verdict_record",
+                json!({ "questionId": "q3", "verdict": "correct", "note": "3.02 V again" }),
+            )],
+        ),
+    );
     s.push("tutor", Reply::Text("Right."));
     h.answer(&id, "q3", submit).await.unwrap();
 

@@ -13,6 +13,7 @@ Prefer the deepest root you can: "a node's currents sum to zero" is charge conse
 - **Socratic:** pose the problem the step solves and let the learner find the move. This is the stronger option when they can plausibly reach it from what they hold.
 - **Expository:** narrate the step yourself when it is beyond cold reasoning, but keep it as small and explicit as a Socratic step. A smooth story is not evidence; every narrated step must still be one the learner can check.
 - **Small cases:** when a general step is hard to check in the abstract, run it on a case small enough to work by hand (a two-node circuit, $f(x) = x^2$ at $x = 3$, a set of two elements) before stating it generally.
+- **Two cases side by side:** before you state a general rule, have the learner work two small cases that look different and share the structure, and ask what the two have in common. State the rule after their answer. One case teaches its surface; two compared teach what they share.
 
 **Checks** should let the learner see the answer is right without trusting your grading. Prefer, in order:
 1. Two routes to one result: solve a small case with the new rule and with a slower method the learner already trusts (counting, plain algebra, a short script); the numbers must agree.

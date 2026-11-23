@@ -52,7 +52,7 @@ The four cue distances, with T = derivative:
 Two problem types exist mainly for the higher levels:
 
 - **Critique** (`analyze`). Give a worked solution, design or argument that contains exactly one real flaw, of the kind a learner with a specific misconception would make. Ask what's wrong and why. Commit the flaw and its explanation as the solution. Example: "A student sized this divider for 3.3 V and it reads 2.9 V on the bench. Their working is below. Where does it go wrong?"
-- **Design to constraints** (`design`). State a goal and constraints, e.g. "3.3 V from 5 V, within 5% at a 10 kΩ load, using E12 resistors". Commit a **rubric** before posing: the constraints as essential criteria, plus quality criteria. More than one design can pass. Grade each criterion against the learner's design, never against your own solution's specific values.
+- **Design to constraints** (`design`). State a goal and constraints, e.g. "3.3 V from 5 V, within 5% at a 10 kΩ load, using E12 resistors". Commit a **rubric** before posing: the constraints as essential criteria, plus quality criteria. Commit two anchors with it: in `acceptableVariants`, one design that passes; as the last `solution` move, a near-miss that fails one essential criterion, and why. Anchors keep the grading consistent from one learner design to the next. More than one design can pass. Grade each criterion against the learner's design, never against your own solution's specific values.
 
 `problem_commit`:
 ```

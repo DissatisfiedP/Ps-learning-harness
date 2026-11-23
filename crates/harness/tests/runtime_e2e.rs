@@ -310,8 +310,9 @@ async fn scripted_session_runs_end_to_end() {
         "{done:?}"
     );
 
-    // verdict_record, the echo plugin round trip, plugin limits, section_done
-    // accepted, then (9.) a plan_change_request.
+    // verdict_record, then the re-check the section closes on (its second
+    // check of the idea) and its verdict, the echo plugin round trip, plugin
+    // limits, section_done accepted, then (9.) a plan_change_request.
     s.push(
         "tutor",
         Reply::Calls(
@@ -320,6 +321,31 @@ async fn scripted_session_runs_end_to_end() {
                 "v1",
                 "verdict_record",
                 json!({"questionId": "q4", "verdict": "correct", "note": "exact"}),
+            )],
+        ),
+    );
+    s.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![(
+                "q5",
+                "question_ask",
+                json!({
+        "role": "check", "level": "explain", "nodeId": "series-current", "format": "free",
+        "prompt": "Two lamps in series: why can't the second get less current?", "answer": "One path" }),
+            )],
+        ),
+    );
+    h.answer(&id, "q4", answer("2 mA")).await.unwrap();
+    s.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![(
+                "v2",
+                "verdict_record",
+                json!({"questionId": "q5", "verdict": "correct", "note": "one path"}),
             )],
         ),
     );
@@ -392,13 +418,16 @@ async fn scripted_session_runs_end_to_end() {
         "graph",
         Reply::Calls("", vec![("g1", "graph_submit", json!({}))]),
     );
-    h.answer(&id, "q4", answer("2 mA")).await.unwrap();
+    h.answer(&id, "q5", answer("There is only one path"))
+        .await
+        .unwrap();
     h.wait_background(&id).await;
 
-    // The probe's verdict (step 4) and the check's.
+    // The probe's verdict (step 4) and the two checks'.
     assert_eq!(
         results(&h, &id, "verdict_record"),
         [
+            ("Verdict recorded.".to_owned(), false),
             ("Verdict recorded.".to_owned(), false),
             ("Verdict recorded.".to_owned(), false)
         ]

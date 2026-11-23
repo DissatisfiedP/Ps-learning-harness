@@ -56,6 +56,30 @@ fn call(id: &'static str, name: &'static str, args: Value) -> Reply {
     Reply::Calls("", vec![(id, name, args)])
 }
 
+/// A section closes on a second check of its idea: the verdict on the first
+/// check `q`, then the re-check `again` on `node`.
+fn recheck(s: &Script, verdict: &'static str, q: &str, again: &'static str, node: &str) {
+    s.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![
+                (
+                    verdict,
+                    "verdict_record",
+                    json!({ "questionId": q, "verdict": "correct", "note": "ok" }),
+                ),
+                (
+                    again,
+                    "question_ask",
+                    json!({ "role": "check", "level": "use", "nodeId": node, "format": "free",
+                        "prompt": "Apply it to a new case.", "answer": "a" }),
+                ),
+            ],
+        ),
+    );
+}
+
 /// The scripted rest of a branch after its check `q` was asked: verdict,
 /// `section_done`, `session_end` (and the graph build that closing starts).
 /// `ids` are the four call ids.
@@ -204,8 +228,10 @@ async fn a_branching_plan_forks_at_approval_and_merges_once_when_both_branches_e
     assert_eq!(origin_row.lineage.as_ref().unwrap().kind, "origin");
 
     // The origin teaches its track, hands off and ends: the merge waits.
-    finish_branch(&script, ["v1", "d1", "e1", "g1"], "q1", "s-dc");
+    recheck(&script, "v1", "q1", "q1b", "ohm");
     h.answer(&origin, "q1", answer("a")).await.unwrap();
+    finish_branch(&script, ["v1b", "d1", "e1", "g1"], "q1b", "s-dc");
+    h.answer(&origin, "q1b", answer("a")).await.unwrap();
     h.wait_background(&origin).await;
     let done = results(&h, &origin, "section_done");
     assert!(done[0].0.contains("hand-off"), "{done:?}");
@@ -244,8 +270,10 @@ async fn a_branching_plan_forks_at_approval_and_merges_once_when_both_branches_e
         .to_string()
         .contains("I want to learn voltage dividers"));
 
-    finish_branch(&script, ["v2", "d2", "e2", "g2"], "q2", "s-ac");
+    recheck(&script, "v2", "q2", "q2b", "sine");
     h.answer(&fork, "q2", answer("a")).await.unwrap();
+    finish_branch(&script, ["v2b", "d2", "e2", "g2"], "q2b", "s-ac");
+    h.answer(&fork, "q2b", answer("a")).await.unwrap();
     h.wait_background(&fork).await;
     let ended = results(&h, &fork, "session_end");
     assert!(ended[0].0.contains("merge session is ready"), "{ended:?}");
