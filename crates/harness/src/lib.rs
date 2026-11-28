@@ -11,6 +11,7 @@ pub mod events;
 pub mod exam;
 mod extraction;
 mod files;
+mod finalcopy;
 mod frontier;
 pub mod graph;
 mod jobs;

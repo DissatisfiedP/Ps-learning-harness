@@ -533,6 +533,7 @@ impl Harness {
                         values.set("section.title", s.title.clone());
                         values.set("section.id", s.id.clone());
                         values.set("section.nodes", section_nodes(state, &s.node_ids));
+                        values.set("section.recheck", recheck_status(state, s));
                         values.set("section.style", s.style.clone());
                         values.set("section.exit", s.exit.clone());
                         values.set("section.notes", non_empty(&s.notes, "(none)"));
@@ -1011,7 +1012,10 @@ impl Harness {
                 .question_view_ok(&ops, &state, args)
                 .and_then(|()| self.probe_node_ok(&state, args))
             {
-                Ok(()) => Ok(gate_question(&ops, &state, args)),
+                Ok(()) => match gate_question(&ops, &state, args) {
+                    Exec::Pause => self.question_final(&ops, call, args).await,
+                    refused => Ok(refused),
+                },
                 Err(e) => Ok(refuse("question_ask", e)),
             },
             "choice_ask" => Ok(gate_choice(args)),
@@ -1034,6 +1038,9 @@ impl Harness {
                 let message = opt_str(args, "message").map(str::trim).unwrap_or("");
                 if message.is_empty() {
                     return Ok(refuse(name, "`message` is empty"));
+                }
+                if let Some(why) = final_copy_refusal(&ops, call, "") {
+                    return Ok(refuse(name, why));
                 }
                 let mut m = sessions::new_message(Role::Assistant, message.to_owned());
                 m.tag = Some(replay::SENT_TAG.into());
@@ -2072,6 +2079,54 @@ impl Harness {
                 format!("could not save the frontier item: {e}"),
             )),
         }
+    }
+
+    /// The last gates of a `question_ask` that is otherwise in order. Its
+    /// text must be final copy ([`final_copy_refusal`]). And when it carries
+    /// a `check` script, the script must reproduce the committed `answer`
+    /// before the learner sees the question, as the coach's problems are
+    /// checked (architecture §4.11 step 7): a wrong key grades a right
+    /// answer wrong. A device that can't run the script asks anyway.
+    async fn question_final(
+        &self,
+        ops: &[Op],
+        call: &ToolCall,
+        args: &Value,
+    ) -> Result<Exec, Error> {
+        use crate::practice::answer::{check_answer, Check};
+        let name = "question_ask";
+        if let Some(why) = final_copy_refusal(ops, call, " in `working`") {
+            return Ok(refuse(name, why));
+        }
+        let mut problems = Vec::new();
+        let script = crate::practice::commit::check_script(args, &mut problems);
+        if let Some(problem) = problems.first() {
+            return Ok(refuse(name, problem));
+        }
+        let Some(script) = script else {
+            return Ok(Exec::Pause);
+        };
+        let answer = opt_str(args, "answer").unwrap_or("").to_owned();
+        let committed = answer.clone();
+        let result = tokio::task::spawn_blocking(move || check_answer(&script, &committed))
+            .await
+            .map_err(|e| Error::Invalid(format!("internal error ({e})")))?;
+        Ok(match result {
+            Check::Passed | Check::Skipped(_) => Exec::Pause,
+            Check::Mismatch { script } => refuse(
+                name,
+                format!(
+                    "your check script printed `{script}` but your committed `answer` is `{}`. One of them is wrong. Fix the case, the answer or the script and ask again; the learner has seen nothing.",
+                    clip(&answer, 200)
+                ),
+            ),
+            Check::ScriptFailed(why) => refuse(
+                name,
+                format!(
+                    "your check script failed ({why}). Fix it, or leave `check` out; the learner has seen nothing."
+                ),
+            ),
+        })
     }
 
     /// A probe's `nodeId` names a node the learner's graph holds (its graded
@@ -3528,6 +3583,61 @@ fn gate_question(ops: &[Op], state: &SessionState, args: &Value) -> Exec {
     Exec::Pause
 }
 
+/// The text of a call that the learner reads as written, or that an answer
+/// is graded against: what must be final copy (`finalcopy`). A question's
+/// `working` is its scratch space and is left out.
+fn final_copy_fields(tool: &str, args: &Value) -> Vec<(&'static str, String)> {
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+    let mut out: Vec<(&'static str, String)> = Vec::new();
+    if tool == replay::MESSAGE_SEND {
+        out.extend(text(args.get("message")).map(|t| ("message", t)));
+        return out;
+    }
+    for field in ["prompt", "answer", "explanation"] {
+        out.extend(text(args.get(field)).map(|t| (field, t)));
+    }
+    if let Some(options) = args.get("options").and_then(Value::as_array) {
+        out.extend(
+            options
+                .iter()
+                .filter_map(|o| text(Some(o)))
+                .map(|t| ("options", t)),
+        );
+    }
+    out.extend(text(args.pointer("/view/task")).map(|t| ("view.task", t)));
+    out
+}
+
+/// Why `call` isn't final copy, or `None`. A call that repeats, unchanged,
+/// the text this check refused last time goes through: the words are then
+/// the author's choice (a quotation, say), and a refusal never loops.
+/// `scratch` names where the working belongs instead (" in `working`").
+fn final_copy_refusal(ops: &[Op], call: &ToolCall, scratch: &str) -> Option<String> {
+    let fields = final_copy_fields(&call.name, &call.arguments);
+    let (field, found) = fields
+        .iter()
+        .find_map(|(field, text)| crate::finalcopy::false_start(text).map(|s| (*field, s)))?;
+    let previous = ops.iter().rev().find_map(|o| match o {
+        Op::Tool(t) if t.name == call.name && t.result.is_none() && t.call_id != call.id => Some(t),
+        _ => None,
+    });
+    let resent = previous.is_some_and(|p| {
+        final_copy_fields(&p.name, &p.args) == fields
+            && ops.iter().any(|o| {
+                matches!(o, Op::Tool(t) if t.call_id == p.call_id
+                    && t.result.as_ref().is_some_and(|r| r.is_error
+                        && r.content.contains(crate::finalcopy::REFUSAL)))
+            })
+    });
+    if resent {
+        return None;
+    }
+    Some(format!(
+        "{}: `{field}` holds a false start (\"{found}\"). What you write in a call can't be revised, and it is read exactly as written. Work it out first{scratch}, then make the call again with every field clean; nothing was shown. If those words belong in the text as they stand (a quotation), send the same call again unchanged and it goes through.",
+        crate::finalcopy::REFUSAL
+    ))
+}
+
 fn gate_choice(args: &Value) -> Exec {
     if req_str(args, "question").is_err() {
         return refuse("choice_ask", "missing `question`");
@@ -3844,6 +3954,38 @@ fn set_section_level_values(values: &mut TemplateValues, section: Option<&Sectio
         "section.learnerNote",
         section.map(|s| s.learner_note.clone()).unwrap_or_default(),
     );
+    // Overwritten for the section being taught ([`recheck_status`]).
+    values.set("section.recheck", "(none)");
+}
+
+/// Where the section stands on the delayed re-check its exit needs
+/// ([`close_problems`]), in words the tutor can act on. Shown with the
+/// section header so the tutor asks the re-check itself instead of learning
+/// about it from a refused `section_done`.
+fn recheck_status(state: &SessionState, section: &Section) -> String {
+    let Some(target) = section.target_level else {
+        return "(none)".to_owned();
+    };
+    let level = target.as_str();
+    if section.assumed_known && !state.known_refuted.contains(&section.id) {
+        return "not needed: one passing check at the target level closes a known section"
+            .to_owned();
+    }
+    if section.revision {
+        return "not needed: every check in a revision section is already a delayed one".to_owned();
+    }
+    if state.section_rechecked_at(section, target) {
+        return "done".to_owned();
+    }
+    if section.node_ids.len() > 1 {
+        format!(
+            "still owed. Before `section_done`, ask a fresh question at `{level}` or above on an idea of this section that was checked earlier, with at least one other question answered in between"
+        )
+    } else {
+        format!(
+            "still owed. Before `section_done`, ask one more fresh question at `{level}` or above on the idea, in a new case, after its first check"
+        )
+    }
 }
 
 fn section_nodes(state: &SessionState, ids: &[String]) -> String {
@@ -4463,6 +4605,122 @@ mod tests {
         }
         let aside = answered("check", r#"{"setAside":true,"note":"…"}"#);
         assert_eq!(refusal(&aside, &question("check", "Find R1.")), "");
+    }
+
+    #[test]
+    fn a_false_start_is_refused_once_and_an_unchanged_resend_goes_through() {
+        let op = |call_id: &str, name: &str, args: Value, result: Option<(&str, bool)>| {
+            Op::Tool(ToolOp {
+                op_id: op_id(),
+                at: now_iso(),
+                call_id: call_id.into(),
+                name: name.into(),
+                args,
+                result: result.map(|(content, is_error)| ToolResultValue {
+                    content: content.into(),
+                    is_error,
+                }),
+                agent: None,
+                plugin: None,
+                platforms: None,
+            })
+        };
+        let call = |id: &str, name: &str, args: &Value| ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: args.clone(),
+        };
+        let question = |answer: &str| {
+            json!({"role":"check","level":"use","nodeId":"n1","format":"free",
+                "working":"About 2.4 V... compute: 9 × 0.5/2.5 = 1.8 V. Wait, check: yes.",
+                "prompt":"A 1 kΩ sensor is put across the lower 1 kΩ of a 2 kΩ / 1 kΩ divider on 9 V. What is the output?",
+                "answer": answer, "explanation":"The lower side becomes 0.5 kΩ."})
+        };
+
+        // The scratch field may hold anything; a clean call passes.
+        let clean = question("1.8 V");
+        let ops = vec![op("q1", "question_ask", clean.clone(), None)];
+        assert_eq!(
+            final_copy_refusal(&ops, &call("q1", "question_ask", &clean), ""),
+            None
+        );
+
+        // A false start in the key is refused, naming the field and the words.
+        let messy = question("About 2.4 V... compute: 1.8 V");
+        let mut ops = vec![op("q1", "question_ask", messy.clone(), None)];
+        let why =
+            final_copy_refusal(&ops, &call("q1", "question_ask", &messy), " in `working`").unwrap();
+        assert!(why.starts_with(crate::finalcopy::REFUSAL), "{why}");
+        assert!(why.contains("`answer`") && why.contains("compute"), "{why}");
+        assert!(why.contains("in `working`"), "{why}");
+        ops.push(op("q1", "question_ask", Value::Null, Some((&why, true))));
+
+        // Another false start right after is refused again …
+        let other = question("2 V. Hmm, no: 1.8 V");
+        ops.push(op("q2", "question_ask", other.clone(), None));
+        assert!(final_copy_refusal(&ops, &call("q2", "question_ask", &other), "").is_some());
+        ops.pop();
+        // … but the same text again is the author's choice and goes through.
+        ops.push(op("q2", "question_ask", messy.clone(), None));
+        assert_eq!(
+            final_copy_refusal(&ops, &call("q2", "question_ask", &messy), ""),
+            None
+        );
+        // Only straight after its own refusal: once answered for another
+        // reason in between, the same words are checked afresh.
+        ops.push(op(
+            "q2",
+            "question_ask",
+            Value::Null,
+            Some(("question_ask refused: needs `level`", true)),
+        ));
+        ops.push(op("q3", "question_ask", messy.clone(), None));
+        assert!(final_copy_refusal(&ops, &call("q3", "question_ask", &messy), "").is_some());
+
+        // A message to the learner is held to the same rule, an option and a
+        // view task too.
+        let message =
+            json!({"message":"The load must equal R2... let me state it exactly. Take R1 = 1 kΩ."});
+        let ops = vec![op("m1", "message_send", message.clone(), None)];
+        let why = final_copy_refusal(&ops, &call("m1", "message_send", &message), "").unwrap();
+        assert!(why.contains("`message`"), "{why}");
+        let mut choice = question("3 V");
+        choice["options"] = json!(["3 V", "4.5 V. Wait, 4 V"]);
+        let ops = vec![op("q9", "question_ask", choice.clone(), None)];
+        let why = final_copy_refusal(&ops, &call("q9", "question_ask", &choice), "").unwrap();
+        assert!(why.contains("`options`"), "{why}");
+    }
+
+    #[test]
+    fn the_section_header_says_when_the_recheck_is_still_owed() {
+        let mut state = teach_state();
+        let section = state.current_section().unwrap().clone();
+        let owed = recheck_status(&state, &section);
+        assert!(
+            owed.starts_with("still owed") && owed.contains("`use`"),
+            "{owed}"
+        );
+        passed(&mut state, "n1", Some(Level::Use));
+        passed(&mut state, "n2", Some(Level::Use));
+        assert!(recheck_status(&state, &section).starts_with("still owed"));
+        passed(&mut state, "n1", Some(Level::Use));
+        assert_eq!(recheck_status(&state, &section), "done");
+
+        // Sections the gate exempts say so instead of asking for one.
+        let mut known = teach_state();
+        known.plan.as_mut().unwrap().sections[0].assumed_known = true;
+        let section = known.current_section().unwrap().clone();
+        assert!(recheck_status(&known, &section).starts_with("not needed"));
+        known.known_refuted = vec!["s1".into()];
+        assert!(recheck_status(&known, &section).starts_with("still owed"));
+        let mut merge = teach_state();
+        merge.plan.as_mut().unwrap().sections[0].revision = true;
+        let section = merge.current_section().unwrap().clone();
+        assert!(recheck_status(&merge, &section).starts_with("not needed"));
+        let mut old = teach_state();
+        old.plan.as_mut().unwrap().sections[0].target_level = None;
+        let section = old.current_section().unwrap().clone();
+        assert_eq!(recheck_status(&old, &section), "(none)");
     }
 
     #[test]

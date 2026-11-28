@@ -243,8 +243,8 @@ The learner's attachments are readable through `file_find` / `file_read`: home, 
 | `shared/voice.md` | 170 | `tutor/base.md` | 1450 |
 | `shared/writing.md` | 600 | | |
 | `shared/accuracy.md` | 174 | `tutor/phases/measure.md` | 1955 |
-| `shared/learner-signals.md` | 406 | `tutor/phases/teach.md` | 2330 |
-| `shared/questions.md` | 1080 | `tutor/hunt.md` | 690 |
+| `shared/learner-signals.md` | 406 | `tutor/phases/teach.md` | 2335 |
+| `shared/questions.md` | 1130 | `tutor/hunt.md` | 690 |
 | `shared/formatting.md` | 225 | `tutor/modes/argument.md` | 595 |
 | `shared/learner-files.md` | 228 | `tutor/modes/fact.md` | 378 |
 | `shared/workspace.md` | 122 | `tutor/modes/mechanism.md` | 885 |
@@ -285,3 +285,5 @@ Raised on 2026-11-16 for explanations in standard English prose, after two real 
 Added on 2026-11-16 for the learner's own writing instructions: `shared/writing-style.md` at 130 (the learner's text is not counted).
 
 Raised on 2026-11-24 after the review of the teaching research (`docs/learning-system.md` §13): `tutor/phases/teach.md` 2040 → 2330 (the exit check is a delayed re-check; how to teach `analyze` and `design`: model one, share one, solo; criteria and two anchors for open checks), `shared/questions.md` 1050 → 1080 (an `explain` check that asks for the learner's own example), `tutor/modes/mechanism.md` 835 → 885 (two cases side by side before the rule), `tutor/modes/procedure.md` 483 → 530 (named subgoals in the worked example), `tutor/modes/perceptual.md` 370 → 475 (mark the deciding feature on the picture; interleave what can be confused), `tutor/modes/argument.md` 463 → 595 (the learner writes the objection and the reply first; argue it out; source a document before weighing it; criteria in the prompt), `coach/base.md` 2050 → 2085 (two anchors with a design rubric).
+
+Same day, after the runs showed the prompt rule alone was not enough (`docs/learning-system.md` §13.8): `shared/questions.md` 1080 → 1130 (settle the question in `working` before writing any other field; the app refuses a false start in what the learner reads or what the answer is graded against; a computed answer gets a `check` script), `tutor/phases/teach.md` 2330 → 2335 (the section header carries the exit re-check's state).

@@ -1617,3 +1617,79 @@ async fn a_new_learner_is_not_probed_and_the_plan_is_built_from_the_brief() {
         script.unexpected.lock().unwrap()
     );
 }
+
+/// What a tutor writes into a question can't be revised, so a false start in
+/// it never reaches the learner (docs/learning-system.md §13.8): the call is
+/// refused and asked again clean. A question that carries a `check` script
+/// is asked only when the script reproduces the committed answer, on a
+/// device that can run one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_is_final_copy_and_agrees_with_its_check_script() {
+    let script = Arc::new(Script::default());
+    let release = Arc::new(Semaphore::new(0));
+    let base = serve(Arc::clone(&script), Arc::clone(&release)).await;
+    let (repo, config) = temp_dirs("final-copy");
+    let h = harness(&repo, &config, &base).await;
+    let id = session_awaiting_approval(
+        &h,
+        &script,
+        &release,
+        vec![Reply::Calls(
+            "",
+            vec![(
+                "w1",
+                "plan_write",
+                plan_with(json!({ "targetLevel": "use" })),
+            )],
+        )],
+    )
+    .await;
+
+    let question = |call: &'static str, answer: &str, prints: Option<&str>| {
+        let mut args = json!({ "role": "check", "level": "use", "nodeId": NODE, "format": "free",
+            "working": "12 × 1/4... wait, 1 kΩ of 4 kΩ: 3 V.",
+            "prompt": "With 12 V across 3 kΩ and 1 kΩ, what is across the 1 kΩ?",
+            "answer": answer });
+        if let Some(value) = prints {
+            args["check"] = json!({ "language": "python", "code": format!("print({value})") });
+        }
+        Reply::Calls("", vec![(call, "question_ask", args)])
+    };
+    // 1. the key holds its own working; 2. a clean key the script contradicts;
+    // 3. key and script agree.
+    script.push("tutor", question("q1", "About 4 V... compute: 3 V", None));
+    script.push("tutor", question("q2", "4 V", Some("12 * 1 / 4")));
+    script.push("tutor", question("q3", "3 V", Some("12 * 1 / 4")));
+    approve_now(&h, &id).await;
+
+    let refused = results(&h, &id, "question_ask");
+    assert!(
+        refused[0].1
+            && refused[0].0.contains("not final copy")
+            && refused[0].0.contains("`answer` holds a false start")
+            && refused[0].0.contains("in `working`"),
+        "{refused:?}"
+    );
+    let pending = h.session_state(&id).unwrap().pending_call.unwrap().call_id;
+    let python = ["python3", "python"].iter().any(|p| {
+        std::process::Command::new(p)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    if python {
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        assert!(
+            refused[1].1 && refused[1].0.contains("printed `3") && refused[1].0.contains("`4 V`"),
+            "{refused:?}"
+        );
+        assert_eq!(pending, "q3");
+    } else {
+        // Nothing here can run the script: the question is asked unverified.
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert_eq!(pending, "q2");
+    }
+    // The learner never saw the refused text: only the pending question's.
+    let shown = h.session_state(&id).unwrap().pending_call.unwrap().args;
+    assert!(!shown["answer"].as_str().unwrap().contains("compute"));
+}

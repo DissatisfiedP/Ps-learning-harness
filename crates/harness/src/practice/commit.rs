@@ -98,6 +98,15 @@ pub fn validate(args: &Value, expect: &Expect) -> Result<Problem, Vec<String>> {
             }
         },
     };
+    // A critique's statement is someone's flawed working, which may well
+    // hold a "wait, …" of its own; every other statement is ours.
+    if kind != ProblemType::Critique {
+        if let Some(found) = statement.as_deref().and_then(crate::finalcopy::false_start) {
+            problems.push(format!(
+                "`statement` holds a false start (\"{found}\"): the learner reads it as written, so settle the problem in `solution` and write the statement clean"
+            ));
+        }
+    }
 
     let plan_target = map.canonical(&plan.target);
     let targets = node_list(args, "targets", map, &mut problems);
@@ -177,6 +186,11 @@ pub fn validate(args: &Value, expect: &Expect) -> Result<Problem, Vec<String>> {
     let solution = solution(args, map, &allowed, &mut problems);
 
     let final_answer = text(args, "finalAnswer").unwrap_or_default();
+    if let Some(found) = crate::finalcopy::false_start(&final_answer) {
+        problems.push(format!(
+            "`finalAnswer` holds a false start (\"{found}\"): it is the key the learner is graded against, so it states the answer once; the working belongs in `solution`"
+        ));
+    }
     let variants: Vec<String> = match args.get("acceptableVariants") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(a)) => a
@@ -375,7 +389,9 @@ fn rubric(args: &Value, problems: &mut Vec<String>) -> Vec<Criterion> {
     out
 }
 
-fn check_script(args: &Value, problems: &mut Vec<String>) -> Option<CheckScript> {
+/// The optional `check { language: "python", code }` of a call. The tutor's
+/// `question_ask` carries the same field (`agent.rs`, `question_final`).
+pub(crate) fn check_script(args: &Value, problems: &mut Vec<String>) -> Option<CheckScript> {
     let check = args.get("check")?;
     if check.is_null() {
         return None;
@@ -595,6 +611,36 @@ mod tests {
             p.iter().any(|m| m.contains("move 2 needs `decisionPoint`")),
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn a_statement_or_key_with_a_false_start_goes_back_to_the_coach() {
+        let messy = with(
+            good(),
+            "statement",
+            json!("A ball's height is h(t)=20t-5t^2 m... wait, use 4.9: h(t)=20t-4.9t^2 m. When is it highest?"),
+        );
+        let p = run(&messy, &["velocity"]).unwrap_err();
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`statement` holds a false start") && m.contains("wait")),
+            "{p:?}"
+        );
+        let key = with(good(), "finalAnswer", json!("t ≈ 2.4 s. Hmm, 2.04 s"));
+        let p = run(&key, &["velocity"]).unwrap_err();
+        assert!(
+            p.iter()
+                .any(|m| m.contains("`finalAnswer` holds a false start")),
+            "{p:?}"
+        );
+        // A critique shows someone's flawed working, hesitations included.
+        let critique = with(
+            with(messy, "type", json!("critique")),
+            "finalAnswer",
+            json!("The 5 should be 4.9"),
+        );
+        let said = run(&critique, &["velocity"]).err().unwrap_or_default();
+        assert!(!said.iter().any(|m| m.contains("false start")), "{said:?}");
     }
 
     #[test]

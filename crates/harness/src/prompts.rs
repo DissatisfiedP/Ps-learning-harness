@@ -803,6 +803,7 @@ mod tests {
                 pv.set("section.carryOver", "(none)");
                 // The learning-system section keys, always set by `agent.rs`.
                 pv.set("section.targetLevel", "use");
+                pv.set("section.recheck", "still owed.");
                 pv.set("section.knownNote", "I already know KVL.");
                 pv.set("section.learnerNote", "Keep it short.");
                 pv.set("mode", c.load(&format!("tutor/modes/{mode}.md")).unwrap());

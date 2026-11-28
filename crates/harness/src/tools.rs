@@ -46,9 +46,14 @@ fn question_ask(roles: &[&str], teach: bool) -> ToolSpec {
     let mut props = json!({
         "role": { "type": "string", "enum": roles },
         "format": { "type": "string", "enum": ["free", "choice"] },
-        "prompt": { "type": "string", "description": "The question alone, as final copy: one case stated once, the data it needs, then the single thing asked. The learner reads this exactly as written, so settle the case and solve it before you start this call; never a false start or a correction. Feedback on the last answer and any teaching go in your message text before this call, never here." },
+        "working": { "type": "string", "description": "Your scratch space, written before `prompt`. Never shown to the learner, never graded. Settle the whole question here first: choose the case and its numbers, solve it completely, and check the result by a second route when there is one. If the numbers come out badly, change the case here. Only this field may hold a false start or a correction." },
+        "prompt": { "type": "string", "description": "The question alone, as final copy: one case stated once, the data it needs, then the single thing asked. The learner reads this exactly as written, so settle the case and solve it in `working` before you write this; never a false start or a correction (the app refuses one). Feedback on the last answer and any teaching go in your message text before this call, never here." },
         "options": strings(),
-        "answer": { "type": "string", "description": "Your committed answer; for choice format, the exact text of the correct option." },
+        "answer": { "type": "string", "description": "Your committed answer, stated once, as settled in `working`; for choice format, the exact text of the correct option." },
+        "check": { "type": "object", "description": "For an answer you computed: a short Python script (SymPy is loaded) that prints that answer on its last line, written as `answer` is written (same number, same unit). The app runs it before the learner sees the question and refuses the call when the printed value and `answer` disagree. Leave it out when nothing is computed.", "properties": {
+            "language": { "type": "string", "enum": ["python"] },
+            "code": { "type": "string" }
+        }, "required": ["language", "code"] },
         "explanation": { "type": "string", "description": "Shown to the learner under their answer once it is graded: what the answer is and why, written for them." },
         "level": { "type": "string", "enum": ["explain", "use", "analyze", "design"],
             "description": "How far the question demands the learner go: explain (state it and why), use (apply it to a new case), analyze (take it apart, diagnose, judge), design (build something new to constraints). Required on every probe and check: the app refuses one without it. Write the question to this level. Leave it out of a predict question, which measures nothing." },
@@ -69,9 +74,9 @@ fn question_ask(roles: &[&str], teach: bool) -> ToolSpec {
     // require one there: the description says when it is required and
     // `gate_question` refuses a check without it.
     let required: &[&str] = if teach {
-        &["role", "nodeId", "format", "prompt", "answer"]
+        &["role", "nodeId", "format", "working", "prompt", "answer"]
     } else {
-        &["role", "level", "format", "prompt", "answer"]
+        &["role", "level", "format", "working", "prompt", "answer"]
     };
     tool(
         "question_ask",

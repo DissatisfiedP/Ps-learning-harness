@@ -478,6 +478,8 @@ stateDiagram-v2
 - The tutor has no plan-writing tool, ever.
 - Teach-phase question roles (`predict`, `check`) and `section_done` don't exist until the learner clicks Approve.
 - Every teach-phase `question_ask` must name a node in the current section.
+- The learner-facing text of a question or a message is final copy: a false start in `prompt`, `answer`, `explanation`, an option, `view.task` or `message` is refused once, and `working` is where the working belongs (`finalcopy`, §13.8 of the learning system).
+- A `question_ask` that carries a `check` script is asked only when the script reproduces the committed `answer`; a device that can't run one asks it unverified.
 - `probe_done` is refused while a question is open or before the scope brief has arrived.
 - `section_done` is refused while any node in the section lacks a passing check.
 - A plan revision that changes the goal or removes sections returns to AwaitApproval. Additions and detours apply with a visible notice.
@@ -1273,7 +1275,7 @@ Webview caveat: rendering differs across WKWebView (iOS/macOS), Android WebView,
 
 Built in `crates/providers`:
 - **Wire formats:** OpenAI chat completions, OpenAI Responses, Anthropic Messages, with SSE decoding.
-- **Providers:** Anthropic, OpenAI, OpenRouter, DeepSeek and Z.AI with API keys. **ChatGPT (Codex)** with the Codex CLI OAuth sign-in (authorization-code + PKCE, loopback redirect to `localhost:1455/auth/callback`), tokens refreshed 5 minutes before expiry; `crates/providers/src/codex_oauth.rs`. WorkBuddy with browser sign-in or a key; it is an undocumented API with terms-of-service risk, see `docs/workbuddy-provider.md`. **Claude Pro/Max (subscription)** with the Claude Code OAuth sign-in (authorization-code + PKCE, paste-the-code flow) — a `Bearer` token against the same `/v1/messages` endpoint, no API key; see `docs/claude-subscription.md`.
+- **Providers:** Anthropic, OpenAI, OpenRouter, DeepSeek, Z.AI and Venice with API keys. **ChatGPT (Codex)** with the Codex CLI OAuth sign-in (authorization-code + PKCE, loopback redirect to `localhost:1455/auth/callback`), tokens refreshed 5 minutes before expiry; `crates/providers/src/codex_oauth.rs`. WorkBuddy with browser sign-in or a key; it is an undocumented API with terms-of-service risk, see `docs/workbuddy-provider.md`. **Claude Pro/Max (subscription)** with the Claude Code OAuth sign-in (authorization-code + PKCE, paste-the-code flow) — a `Bearer` token against the same `/v1/messages` endpoint, no API key; see `docs/claude-subscription.md`.
 - **Base URL override** per provider, which covers proxies and local OpenAI-compatible servers.
 - **Model catalogs fetched, not written down:** each provider's own listing endpoint (`/models`; Anthropic's with capabilities and limits, Codex's preset list, WorkBuddy's product config) is the only source of which models exist, so a picker can never offer a model the account does not have or miss one it does. Where a listing carries no metadata (OpenAI and Z.AI return ids only), the public models.dev catalog fills context window, vision and effort levels; a live value always wins and an absent one stays "unverified". Lists are cached device-locally against their base URL, so a proxy's list never stands in for the provider's. `crates/providers/src/models.rs`.
 - A stream that stops early is an error, not a silent stop. Gateway error envelopes become readable messages.

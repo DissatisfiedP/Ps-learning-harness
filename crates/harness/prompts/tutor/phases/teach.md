@@ -7,6 +7,7 @@
 - Carried over from the previous section: {{section.carryOver}}
 {{#levels}}
 - Target level: {{section.targetLevel}}
+- Exit re-check: {{section.recheck}}
 {{/levels}}
 {{#plan_controls}}
 - Learner's note on this section: {{section.learnerNote}}
