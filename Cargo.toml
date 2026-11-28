@@ -11,7 +11,11 @@ serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a number written to the op log reads back as the same f64.
 # Without it serde_json's parser can be one unit in the last place off for
 # 17-digit values, so a replayed artifact's data differed from what was stored.
-serde_json = { version = "1", features = ["float_roundtrip"] }
+# preserve_order: a tool's `properties` reach the model in the order the schema
+# was written, and models emit tool arguments in that order. Sorted keys put a
+# question's `answer` before its `working`, which is the wrong authoring order
+# (LearnHarness made the same ruling for `explanation` before `correctAnswer`).
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }

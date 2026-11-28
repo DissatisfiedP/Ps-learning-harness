@@ -480,6 +480,7 @@ stateDiagram-v2
 - Every teach-phase `question_ask` must name a node in the current section.
 - The learner-facing text of a question or a message is final copy: a false start in `prompt`, `answer`, `explanation`, an option, `view.task` or `message` is refused once, and `working` is where the working belongs (`finalcopy`, §13.8 of the learning system).
 - A `question_ask` that carries a `check` script is asked only when the script reproduces the committed `answer`; a device that can't run one asks it unverified.
+- **Schema order is authoring order.** A tool's `properties` keep the order they are written in (`serde_json`'s `preserve_order` in the workspace manifest), because models emit arguments in schema order: `working` leads a question, `answer` follows the case it answers. Unit test `question_fields_reach_the_model_in_authoring_order`.
 - `probe_done` is refused while a question is open or before the scope brief has arrived.
 - `section_done` is refused while any node in the section lacks a passing check.
 - A plan revision that changes the goal or removes sections returns to AwaitApproval. Additions and detours apply with a visible notice.

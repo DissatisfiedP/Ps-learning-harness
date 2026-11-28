@@ -1751,6 +1751,24 @@ mod tests {
     }
 
     #[test]
+    fn question_fields_reach_the_model_in_authoring_order() {
+        // Models emit tool arguments in schema order (LearnHarness's ruling
+        // for `explanation` before `correctAnswer`). `working` must lead, so
+        // the arithmetic happens before the key is written. `json!` keeps
+        // insertion order only because serde_json has `preserve_order`; with
+        // sorted keys the wire read `answer` first and `working` last.
+        for teach in [true, false] {
+            let tool = question_ask(&["predict", "check"], teach);
+            let wire = serde_json::to_string(&tool.input_schema).unwrap();
+            let at = |key: &str| wire.find(&format!("\"{key}\":")).unwrap();
+            assert!(at("working") < at("prompt"), "teach={teach}: {wire}");
+            assert!(at("prompt") < at("options"), "teach={teach}");
+            assert!(at("options") < at("answer"), "teach={teach}");
+            assert!(at("answer") < at("explanation"), "teach={teach}");
+        }
+    }
+
+    #[test]
     fn the_brief_schema_declares_every_field_the_researcher_prompt_uses() {
         let tools = researcher_tools();
         let brief = tools.iter().find(|t| t.name == "brief_submit").unwrap();

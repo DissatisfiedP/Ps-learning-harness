@@ -856,3 +856,14 @@ A tool call is written once. The learner, or the grader, reads its fields exactl
 - Whether the real Tutor model now complies with fewer refused calls. The guard costs one extra call when it trips, and it has only been exercised against a scripted model so far [inference].
 - The numeric comparison is the coach's: a script that prints `3000` for an answer written `3 kΩ` is refused, because the commit compares at the coarse precision of the answer. The tool description says to print the answer as written; a model that ignores it loses a call, not correctness.
 - Working words in prose ("the field brief") stay unpoliced, for the reason in §13.6.
+
+#### Compared with LearnHarness (2026-11-28)
+
+LearnHarness (`github.com/amosblomqvist/learnharness`) is the setup where this sloppiness was not seen, and reading it found one cause in this harness that is not prompt wording at all.
+
+- **The schema order was alphabetical on the wire.** `serde_json` without `preserve_order` keeps `json!` objects sorted, so `question_ask` reached the model as `answer, check, explanation, format, level, nodeId, options, prompt, role, view, working`: the committed key first and the scratch field last. LearnHarness orders `explanation` immediately before `correctAnswer` and says why in `core/question-core.ts`: "models emit tool args in schema order". Ours told the model, in the order it writes arguments, to commit the answer and work it out afterwards. Fixed in the workspace dependency (`preserve_order`), so a schema now keeps its written order; regression test `question_fields_reach_the_model_in_authoring_order` pins `working` before `prompt` before `options` before `answer` on the wire.
+- **Their guard shape is the same; their text has less room to leak.** Question calls validate at the boundary and return their problems to the model to retry (`invalidInputResult`), as this harness's gates do. They have no prose heuristic like `false_start`; their multiple-choice key is an option value (`"a"`), so a key cannot hold working, and their free-recall key is the full answer in the model's own words, which is meant to be prose. This harness asks for a terse key plus a learner-facing explanation, so the same slip lands in a field that is graded against.
+- **Prose through a tool argument is not this harness's quirk.** LearnHarness routes every learner-facing Claude message through `send_to_user` for the same reason this harness has `message_send`: Claude's plain reply text can be delivered as summarized thinking. Its `narration-guard.ts` is the same guard this repo has. Both harnesses therefore ask a model to write teaching prose inside a call; the pressure is the same.
+
+So the sloppiness is not mostly bad prompt doctrine — the tests and the orders above remove the structural part. The `false_start` check stays as a narrow net for what order cannot fix: a model recomputing while it writes.
+
