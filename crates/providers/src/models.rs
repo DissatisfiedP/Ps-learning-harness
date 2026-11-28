@@ -136,6 +136,14 @@ pub async fn list(
                 .filter_map(|m| openai_model(m, true))
                 .collect())
         }
+        ProviderId::Venice => {
+            // No `type` means text models only, which is all a chat role needs.
+            let body = get(client, &format!("{base}/models"), &headers).await?;
+            Ok(models_array(&body)?
+                .iter()
+                .filter_map(venice_model)
+                .collect())
+        }
         ProviderId::Openrouter | ProviderId::Deepseek => {
             let body = get(client, &format!("{base}/models"), &headers).await?;
             Ok(models_array(&body)?
@@ -191,6 +199,34 @@ fn anthropic_model(m: &Value) -> Option<ModelInfo> {
             // Anthropic's model list states no tool-calling capability.
             tool_calls: None,
             vision: caps.and_then(|c| bool_at(c, "/image_input/supported")),
+        },
+        id,
+    })
+}
+
+/// Venice `/models` entry: the metadata sits under `model_spec`.
+fn venice_model(m: &Value) -> Option<ModelInfo> {
+    let id = str_at(m, "/id")?;
+    if str_at(m, "/type").is_some_and(|t| t != "text") {
+        return None;
+    }
+    let supports_effort = bool_at(m, "/model_spec/capabilities/supportsReasoningEffort");
+    Some(ModelInfo {
+        name: str_at(m, "/model_spec/name").unwrap_or_else(|| id.clone()),
+        description: str_at(m, "/model_spec/description"),
+        context_window: num_at(m, "/model_spec/availableContextTokens")
+            .or_else(|| num_at(m, "/context_length")),
+        max_output_tokens: num_at(m, "/model_spec/maxCompletionTokens"),
+        efforts: if supports_effort == Some(false) {
+            Vec::new()
+        } else {
+            strs_at(m, "/model_spec/capabilities/reasoningEffortOptions")
+        },
+        default_effort: str_at(m, "/model_spec/capabilities/defaultReasoningEffort"),
+        cost_label: None,
+        capabilities: Capabilities {
+            tool_calls: bool_at(m, "/model_spec/capabilities/supportsFunctionCalling"),
+            vision: bool_at(m, "/model_spec/capabilities/supportsVision"),
         },
         id,
     })
@@ -342,7 +378,14 @@ pub async fn fetch_catalog(
 /// returns, keeping only what a picker shows.
 fn catalog_from(body: &Value) -> Catalog {
     let mut out = Catalog::new();
-    for key in ["anthropic", "openai", "openrouter", "deepseek", "zai"] {
+    for key in [
+        "anthropic",
+        "openai",
+        "openrouter",
+        "deepseek",
+        "zai",
+        "venice",
+    ] {
         let Some(models) = body
             .get(key)
             .and_then(|p| p.get("models"))
@@ -539,6 +582,39 @@ mod tests {
             "architecture": { "output_modalities": ["image"] }
         });
         assert!(openai_model(&model, false).is_none());
+    }
+
+    #[test]
+    fn venice_entry_reads_model_spec() {
+        let model = json!({
+            "id": "gemini-4-argon",
+            "type": "text",
+            "context_length": 1000000,
+            "model_spec": {
+                "name": "Gemini 4 Argon",
+                "description": "Frontier model",
+                "availableContextTokens": 1000000,
+                "maxCompletionTokens": 65536,
+                "capabilities": {
+                    "supportsFunctionCalling": true,
+                    "supportsVision": true,
+                    "supportsReasoningEffort": true,
+                    "reasoningEffortOptions": ["low", "medium", "high"],
+                    "defaultReasoningEffort": "medium"
+                }
+            }
+        });
+        let m = venice_model(&model).unwrap();
+        assert_eq!(m.name, "Gemini 4 Argon");
+        assert_eq!(m.context_window, Some(1_000_000));
+        assert_eq!(m.max_output_tokens, Some(65_536));
+        assert_eq!(m.capabilities.tool_calls, Some(true));
+        assert_eq!(m.capabilities.vision, Some(true));
+        assert_eq!(m.efforts, ["low", "medium", "high"]);
+        assert_eq!(m.default_effort.as_deref(), Some("medium"));
+
+        let image = json!({ "id": "flux", "type": "image" });
+        assert!(venice_model(&image).is_none());
     }
 
     #[test]

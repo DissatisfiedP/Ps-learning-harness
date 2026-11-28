@@ -90,6 +90,22 @@ async fn run_full(
     (done, seen, serde_json::Value::Null)
 }
 
+#[tokio::test]
+async fn venice_request_opts_out_of_the_venice_system_prompt() {
+    let frames = [
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    ];
+    let (base, raw) = serve(frames.iter().map(|s| s.to_string()).collect()).await;
+    run_full(ProviderId::Venice, &base, &[], &[]).await;
+    let body = body_of(&raw.await.unwrap());
+    assert_eq!(
+        body["venice_parameters"]["include_venice_system_prompt"],
+        false
+    );
+    assert_eq!(body["messages"][0]["content"], "sys");
+}
+
 // ---------------------------------------------------------------------------
 // OpenAI chat: split arguments across chunks, two calls, text delta.
 // ---------------------------------------------------------------------------

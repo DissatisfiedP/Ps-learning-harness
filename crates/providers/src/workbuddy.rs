@@ -179,6 +179,7 @@ pub(crate) fn endpoint(
         url: format!("{base}/v2/chat/completions"),
         headers,
         claude_code: false,
+        extra_body: None,
     })
 }
 

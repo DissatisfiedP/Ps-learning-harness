@@ -242,6 +242,7 @@ pub(crate) fn endpoint(
         url: format!("{}/messages", base.trim_end_matches('/')),
         headers,
         claude_code: true,
+        extra_body: None,
     })
 }
 

@@ -29,7 +29,7 @@ pub use reqwest::Client;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Wire {
-    /// `POST {base}/chat/completions` (OpenAI, OpenRouter, DeepSeek, Z.AI, WorkBuddy).
+    /// `POST {base}/chat/completions` (OpenAI, OpenRouter, DeepSeek, Z.AI, Venice, WorkBuddy).
     OpenaiChat,
     /// `POST {base}/responses` (ChatGPT/Codex backend).
     OpenaiResponses,
@@ -154,6 +154,8 @@ pub struct Endpoint {
     /// Subscription (Claude Code) requests must prepend the "You are Claude
     /// Code" identity to `system[0]`; API-key requests must not.
     pub claude_code: bool,
+    /// Provider-specific top-level fields merged into an OpenAI-chat body.
+    pub extra_body: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -282,7 +284,12 @@ pub async fn stream_chat(
 ) -> Result<Completion, ProviderError> {
     match endpoint.wire {
         Wire::OpenaiChat => {
-            let body = openai_chat::body(req);
+            let mut body = openai_chat::body(req);
+            if let (Some(extra), Some(fields)) = (&endpoint.extra_body, body.as_object_mut()) {
+                if let Some(extra) = extra.as_object() {
+                    fields.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+                }
+            }
             drive(
                 client,
                 endpoint,

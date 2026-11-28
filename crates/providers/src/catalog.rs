@@ -15,6 +15,7 @@ pub enum ProviderId {
     Openrouter,
     Deepseek,
     Zai,
+    Venice,
     Workbuddy,
 }
 
@@ -55,7 +56,7 @@ pub struct ProviderSpec {
 
 /// Every provider serves its models from a listing endpoint; nothing is
 /// hardcoded here. `crate::models` fetches the list (see `docs/models.md`).
-const SPECS: [ProviderSpec; 8] = [
+const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::Anthropic,
         name: "Anthropic",
@@ -120,6 +121,15 @@ const SPECS: [ProviderSpec; 8] = [
         key_url: Some("https://z.ai/manage-apikey/apikey-list"),
     },
     ProviderSpec {
+        id: ProviderId::Venice,
+        name: "Venice",
+        wire: Wire::OpenaiChat,
+        default_base_url: "https://api.venice.ai/api/v1",
+        env_var: "VENICE_API_KEY",
+        credential: CredentialKind::ApiKey,
+        key_url: Some("https://venice.ai/settings/api"),
+    },
+    ProviderSpec {
         id: ProviderId::Workbuddy,
         name: "WorkBuddy",
         wire: Wire::OpenaiChat,
@@ -131,7 +141,7 @@ const SPECS: [ProviderSpec; 8] = [
 ];
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 8] = [
+    pub const ALL: [ProviderId; 9] = [
         ProviderId::Anthropic,
         ProviderId::ClaudeCode,
         ProviderId::Openai,
@@ -139,6 +149,7 @@ impl ProviderId {
         ProviderId::Openrouter,
         ProviderId::Deepseek,
         ProviderId::Zai,
+        ProviderId::Venice,
         ProviderId::Workbuddy,
     ];
 
@@ -199,6 +210,7 @@ impl ProviderId {
             ProviderId::Openrouter => Some("openrouter"),
             ProviderId::Deepseek => Some("deepseek"),
             ProviderId::Zai => Some("zai"),
+            ProviderId::Venice => Some("venice"),
             ProviderId::Workbuddy => None,
         }
     }
@@ -262,11 +274,16 @@ impl ProviderId {
             Wire::OpenaiResponses => "/responses",
             Wire::AnthropicMessages => "/messages",
         };
+        // Venice prepends its own system prompt unless told not to; the
+        // harness supplies the whole prompt.
+        let extra_body = (self == ProviderId::Venice)
+            .then(|| serde_json::json!({ "venice_parameters": { "include_venice_system_prompt": false } }));
         Ok(Endpoint {
             wire: spec.wire,
             url: format!("{base}{path}"),
             headers,
             claude_code: false,
+            extra_body,
         })
     }
 }
@@ -305,6 +322,18 @@ mod tests {
         let ep = ProviderId::Deepseek.endpoint(&cred, None, "c").unwrap();
         assert_eq!(ep.url, "https://api.deepseek.com/chat/completions");
         assert_eq!(ep.headers["authorization"], "Bearer k");
+    }
+
+    #[test]
+    fn venice_is_bearer_chat_completions_without_its_system_prompt() {
+        let cred = Credential::ApiKey { key: "k".into() };
+        let ep = ProviderId::Venice.endpoint(&cred, None, "c").unwrap();
+        assert_eq!(ep.url, "https://api.venice.ai/api/v1/chat/completions");
+        assert_eq!(ep.headers["authorization"], "Bearer k");
+        assert_eq!(
+            ep.extra_body.unwrap()["venice_parameters"]["include_venice_system_prompt"],
+            false
+        );
     }
 
     #[test]
