@@ -17,6 +17,7 @@
 //! index; the parsed ops of recently used sessions stay in a small LRU so a
 //! turn never re-reads its session file.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
@@ -720,6 +721,8 @@ pub struct Store {
     /// sessions, most recent last, each with the file's length and mtime
     /// when it was read: a file that sync rewrote is read again.
     cache: Mutex<VecDeque<(String, FileStamp, ParsedOps)>>,
+    /// The delete log as last read (see [`DELETED_LOG`]).
+    deletions: Mutex<Deletions>,
 }
 
 /// What one read of a session file produced.
@@ -744,6 +747,7 @@ impl Store {
             index_path: local_dir.join("session-index.json"),
             index: Mutex::new(None),
             cache: Mutex::new(VecDeque::new()),
+            deletions: Mutex::new(Deletions::default()),
         }
     }
 
@@ -932,10 +936,34 @@ impl Store {
         Ok(s)
     }
 
+    /// Removes the session here and records the delete for every device
+    /// (see [`DELETED_LOG`]). The record is stamped after the session's
+    /// latest op, so it beats every op this device had, whatever clock
+    /// wrote it.
     pub fn delete(&self, id: &str) -> Result<(), Error> {
-        fs::remove_file(self.existing_path(id)?)?;
+        let path = self.existing_path(id)?;
+        let now = Utc::now();
+        let at = last_op_at(&path)?.map_or(now, |last| {
+            now.max(last + chrono::Duration::milliseconds(1))
+        });
+        // The record first: a crash in between leaves a file that the next
+        // `list` removes.
+        append(
+            &self.root.join(DELETED_LOG),
+            &Deleted {
+                op_id: op_id(),
+                at: at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                session_id: id.to_owned(),
+            },
+        )?;
+        fs::remove_file(path)?;
         lock(&self.cache).retain(|(k, _, _)| k != id);
         Ok(())
+    }
+
+    /// Whether the learner deleted this session, on any device.
+    pub(crate) fn is_deleted(&self, id: &str) -> bool {
+        self.deletions().at.contains_key(id)
     }
 
     /// Length and mtime (ns since the epoch) of a session file: the key of a
@@ -959,6 +987,58 @@ fn stamp(path: &Path) -> Option<FileStamp> {
     Some((meta.len(), mtime))
 }
 
+/// Sessions the learner deleted, one line each (`opId`, `at`, `sessionId`):
+/// `sessions/deleted.jsonl`, an append-only log that syncs like every other.
+///
+/// Sync alone can't keep a session deleted: both targets let a change beat a
+/// delete, so a device holding ops the deleting device never saw brings the
+/// file back. This record settles it the same way on every device: the delete
+/// stands unless the session has an op newer than it (it was continued
+/// somewhere after the delete), and [`Store::list`] removes a file that came
+/// back against it.
+const DELETED_LOG: &str = "deleted.jsonl";
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Deleted {
+    op_id: String,
+    at: String,
+    session_id: String,
+}
+
+#[derive(Default)]
+struct Deletions {
+    /// The log's length and mtime when it was read; `None` while it is absent.
+    read: Option<FileStamp>,
+    /// The latest delete of each session.
+    at: HashMap<String, DateTime<Utc>>,
+    /// Sessions with an op newer than their delete, by the file stamp that
+    /// showed it: an unchanged file is not read again.
+    outlived: HashMap<String, FileStamp>,
+}
+
+fn parse_at(at: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(at)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
+/// The time of a session file's latest op. Only `at` is read, and a line
+/// that doesn't parse is skipped.
+fn last_op_at(path: &Path) -> std::io::Result<Option<DateTime<Utc>>> {
+    #[derive(Deserialize)]
+    struct Stamped<'a> {
+        #[serde(borrow)]
+        at: Cow<'a, str>,
+    }
+    let bytes = fs::read(path)?;
+    Ok(bytes
+        .split(|&b| b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Stamped>(line).ok())
+        .filter_map(|op| parse_at(&op.at))
+        .max())
+}
+
 impl Store {
     /// A session's ops read from its file, leaving the LRU alone: a scan
     /// over every session must not evict the ones in use.
@@ -971,11 +1051,16 @@ impl Store {
     /// Newest activity first. Reads only the first two lines + mtime.
     pub fn list(&self) -> Result<Vec<SessionSummary>, Error> {
         let mut out = Vec::new();
+        let mut deletions = self.deletions();
         for path in self.files()? {
+            if self.remove_deleted(&mut deletions, &path) {
+                continue;
+            }
             if let Some(summary) = read_header(&path)? {
                 out.push(summary);
             }
         }
+        drop(deletions);
         self.ensure_index(&out);
         if let Some(index) = lock(&self.index).as_ref() {
             for s in &mut out {
@@ -986,6 +1071,67 @@ impl Store {
         }
         out.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         Ok(out)
+    }
+
+    /// The delete log, read again when the file changed (a delete here, or
+    /// one that sync brought in).
+    fn deletions(&self) -> MutexGuard<'_, Deletions> {
+        let path = self.root.join(DELETED_LOG);
+        let now = stamp(&path);
+        let mut deletions = lock(&self.deletions);
+        if deletions.read != now {
+            let mut at: HashMap<String, DateTime<Utc>> = HashMap::new();
+            for line in fs::read(&path).unwrap_or_default().split(|&b| b == b'\n') {
+                let Ok(deleted) = serde_json::from_slice::<Deleted>(line) else {
+                    continue;
+                };
+                let Some(when) = parse_at(&deleted.at) else {
+                    continue;
+                };
+                let latest = at.entry(deleted.session_id).or_insert(when);
+                *latest = (*latest).max(when);
+            }
+            *deletions = Deletions {
+                read: now,
+                at,
+                outlived: HashMap::new(),
+            };
+        }
+        deletions
+    }
+
+    /// Removes a session file that sync brought back although its delete
+    /// still stands (see [`DELETED_LOG`]). Returns whether the file is gone.
+    fn remove_deleted(&self, deletions: &mut Deletions, path: &Path) -> bool {
+        let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            return false;
+        };
+        let Some(&deleted_at) = deletions.at.get(id) else {
+            return false;
+        };
+        let Some(now) = stamp(path) else {
+            return false;
+        };
+        if deletions.outlived.get(id) == Some(&now) {
+            return false;
+        }
+        match last_op_at(path) {
+            Ok(last) if last.is_some_and(|at| at > deleted_at) => {
+                deletions.outlived.insert(id.to_owned(), now);
+                false
+            }
+            Ok(_) => match fs::remove_file(path) {
+                Ok(()) => {
+                    lock(&self.cache).retain(|(k, _, _)| k != id);
+                    true
+                }
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "deleted session not removed: {e}");
+                    false
+                }
+            },
+            Err(_) => false,
+        }
     }
 
     fn files(&self) -> Result<Vec<PathBuf>, Error> {
@@ -1141,7 +1287,7 @@ fn title_from(text: &str) -> String {
 /// most the op in flight, not the whole tail of the file. The cost is one
 /// fsync per op, and ops arrive tens per turn (never per streaming delta), so
 /// this is not on any hot path.
-fn append(path: &Path, op: &Op) -> Result<(), Error> {
+fn append(path: &Path, op: &impl Serialize) -> Result<(), Error> {
     let mut line = serde_json::to_vec(op)?;
     line.push(b'\n');
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;

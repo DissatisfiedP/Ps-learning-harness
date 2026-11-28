@@ -275,6 +275,27 @@ username or app password was rejected", connect/DNS failures → "the WebDAV ser
 and the URL", a certificate failure, a timeout and `507` have their own sentences, and any other status names the
 status and the path.
 
+### Deleted sessions
+
+Built 2026-11-18, in `crates/harness/src/sessions.rs`. Both targets let a change beat a delete, and they can only
+infer a delete from a missing file. So a device holding ops of a session that the deleting device never saw (a turn
+committed but not pushed before the app closed) brought the whole session back at its next sync: git resolves the
+modify/delete conflict on a `*.jsonl` by union, WebDAV uploads the changed copy.
+
+`delete_session` therefore also appends one line to `sessions/deleted.jsonl`: `{ opId, at, sessionId }`. It is an
+append-only log like the others, so both targets merge it by union and every device ends up with every delete. `at`
+is the delete time, moved past the session's latest op when that op carries a later time (another device's clock), so
+a delete always beats every op the deleting device had.
+
+The rule, the same on every device: **a delete stands unless the session has an op newer than it.** `list_sessions`
+removes a session file whose delete stands (sync brought it back) before it is listed, and the next sync run
+propagates the removal as an ordinary delete. A session continued on another device after the delete has a newer op,
+so it is kept and returns to the device that deleted it; deleting it again writes a newer line. Devices compare their
+own clocks: a delete within the clock difference of the other device's last op can go either way.
+
+A merge session that was deleted is not created again by `list_sessions`. Builds from before this log write no line
+when they delete, so a session deleted there can still come back.
+
 ### Branch sessions (architecture §4.26)
 
 A plan split into tracks creates new session files (forks at approval, a merge when the last input ends). They are
@@ -282,7 +303,8 @@ A plan split into tracks creates new session files (forks at approval, a merge w
 times of the ops a new file is created with, are derived from data every device shares, so two devices creating the
 same merge before they sync write the same path with the same op ids and the `*.jsonl` union keeps one line per op.
 Copied ops keep their ids; the union dedupes per file, so the same `opId` in two files is fine. A merge whose inputs
-ended on other devices is created by the next `list_sessions` after the sync brings them in.
+ended on other devices is created by the next `list_sessions` after the sync brings them in, unless the learner
+deleted it ("Deleted sessions").
 
 ### Sessions on mobile: desktop-only plugins and attached folders
 

@@ -346,6 +346,10 @@ async fn a_branching_plan_forks_at_approval_and_merges_once_when_both_branches_e
             .call_id,
         "q3"
     );
+
+    // A deleted merge stays deleted: listing does not create it again.
+    h.delete_session(&merge).unwrap();
+    assert!(merges(&h).is_empty());
     assert!(
         script.unexpected.lock().unwrap().is_empty(),
         "unexpected: {:?}",

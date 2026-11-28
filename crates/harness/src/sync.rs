@@ -2100,6 +2100,60 @@ mod tests {
         assert!(a.read(path).contains("from b"));
     }
 
+    /// A phone deletes a session while the desktop holds ops of it that were
+    /// never pushed. The merge keeps the changed file (a change beats a
+    /// delete), so only the delete record keeps the session gone.
+    #[test]
+    fn a_deleted_session_stays_deleted_unless_it_was_continued_afterwards() {
+        use crate::sessions::{new_message, Mode, Store};
+        use providers::Role;
+
+        let (_remote_root, remote) = bare("deleted");
+        let desktop = Device::connected("deleted-desktop", &remote);
+        let phone = Device::connected("deleted-phone", &remote);
+        let store = |device: &Device| Store::new(&device.repo, &device.config);
+        let listed =
+            |device: &Device, id: &str| store(device).list().unwrap().iter().any(|s| s.id == id);
+
+        let on_desktop = store(&desktop);
+        let gone = on_desktop.create(Mode::Learn, "gone").unwrap().id;
+        let kept = on_desktop.create(Mode::Learn, "kept").unwrap().id;
+        desktop.run();
+        phone.run();
+
+        // An op the phone never sees, then the phone deletes both sessions.
+        on_desktop
+            .append(&gone, &new_message(Role::User, "unpushed".into()))
+            .unwrap();
+        let on_phone = store(&phone);
+        on_phone.delete(&gone).unwrap();
+        on_phone.delete(&kept).unwrap();
+        phone.run();
+        // The desktop goes on with one of them after the delete.
+        let mut later = new_message(Role::User, "after the delete".into());
+        later.at = "2999-01-01T00:00:00.000Z".into();
+        on_desktop.append(&kept, &later).unwrap();
+
+        desktop.run();
+        assert!(!listed(&desktop, &gone), "older ops lose to the delete");
+        assert!(listed(&desktop, &kept), "a newer op beats the delete");
+        desktop.run();
+        phone.run();
+        assert!(!listed(&phone, &gone));
+        assert!(listed(&phone, &kept), "and brings the session back");
+
+        // It stays that way however often both sync.
+        for device in [&desktop, &phone, &desktop, &phone] {
+            device.run();
+            assert!(!listed(device, &gone));
+            assert!(!device
+                .repo
+                .join(format!("sessions/2026/{gone}.jsonl"))
+                .exists());
+            assert!(listed(device, &kept));
+        }
+    }
+
     #[test]
     fn a_graph_json_conflict_keeps_local_and_parks_the_remote_copy() {
         let (_remote_root, remote) = bare("graph");

@@ -865,7 +865,8 @@ impl Harness {
         let mut created = Vec::new();
         for m in plan.tracks.iter().filter(|t| !t.after.is_empty()) {
             let id = merge_id(origin, &m.id);
-            if self.store.exists(&id) {
+            // A merge the learner deleted is not made again.
+            if self.store.exists(&id) || self.store.is_deleted(&id) {
                 continue;
             }
             let mut inputs: Vec<(String, String, Arc<Facts>)> = Vec::new();
