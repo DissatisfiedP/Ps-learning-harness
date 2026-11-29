@@ -202,6 +202,10 @@ pub struct Settings {
     /// layout (`prompts/shared/writing-style.md`). Empty means none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub writing_style: String,
+    /// The service that turns the learner's speech into text; `None` means
+    /// dictation is off (`dictation.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictation: Option<crate::dictation::DictationChoice>,
 }
 
 /// The default starting point: the full probe, which is the most useful one

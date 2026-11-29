@@ -415,7 +415,7 @@ impl Harness {
         // as unreadable reasoning; there the tutor gets a verbatim channel.
         let message_send = lock(&self.config)
             .resolve(ModelRole::Tutor)
-            .is_ok_and(|c| c.provider.spec().wire == providers::Wire::AnthropicMessages);
+            .is_ok_and(|c| c.provider.spec().wire == Some(providers::Wire::AnthropicMessages));
         if message_send {
             flags.insert("message_send".to_owned());
         }

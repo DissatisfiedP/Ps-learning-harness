@@ -8,12 +8,17 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 reqwest.workspace = true
-futures-util.workspace = true
+# sink: speech.rs writes to a websocket.
+futures-util = { workspace = true, features = ["sink"] }
 base64 = "0.22"
 sha2 = "0.10"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
 tokio.workspace = true
+# Live dictation (speech.rs): Deepgram and the Claude subscription take audio
+# over a websocket. TLS is the rustls reqwest already links, with the same
+# bundled roots.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 
 [lints]
 workspace = true

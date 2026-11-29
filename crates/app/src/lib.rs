@@ -8,6 +8,8 @@
 
 mod focus;
 #[cfg(target_os = "linux")]
+mod microphone;
+#[cfg(target_os = "linux")]
 mod pen;
 #[cfg(target_os = "linux")]
 mod pinch;
@@ -20,11 +22,12 @@ use std::time::Duration;
 use harness::providers::workbuddy::LoginStart;
 use harness::providers::{ModelInfo, ProviderId};
 use harness::{
-    AgentEvent, Coalescer, Envelope, Harness, KnowledgeMap, Mode, ModelChoice, ModelRole,
-    ProviderStatus, RemovedPlugin, RoleInfo, RoleTestResult, RoleUsageEntry, Session, SessionState,
-    SessionSummary, Settings,
+    AgentEvent, Coalescer, DictationChoice, DictationStart, Envelope, Harness, KnowledgeMap, Mode,
+    ModelChoice, ModelRole, ProviderStatus, RemovedPlugin, RoleInfo, RoleTestResult,
+    RoleUsageEntry, Session, SessionState, SessionSummary, Settings,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -842,6 +845,37 @@ async fn set_writing_style(h: H<'_>, value: String) -> Result<()> {
     blocking(&h, move |h| h.save_writing_style(&value)).await
 }
 
+// ---- dictation (docs/dictation.md) ---------------------------------------------
+
+/// Chooses the dictation service, or turns dictation off with `null`.
+#[tauri::command]
+async fn set_dictation(h: H<'_>, choice: Option<DictationChoice>) -> Result<()> {
+    blocking(&h, move |h| h.set_dictation(choice)).await
+}
+
+#[tauri::command]
+async fn dictation_start(h: H<'_>) -> Result<DictationStart> {
+    h.dictation_start().await.map_err(err)
+}
+
+/// The next piece of the recording: base64 of 16 kHz mono 16-bit PCM. The UI
+/// sends one piece at a time, each after the last returned.
+#[tauri::command]
+async fn dictation_audio(h: H<'_>, id: String, audio: String) -> Result<()> {
+    h.dictation_audio(&id, &audio).await.map_err(err)
+}
+
+#[tauri::command]
+async fn dictation_finish(h: H<'_>, id: String) -> Result<String> {
+    h.dictation_finish(&id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn dictation_cancel(h: H<'_>, id: String) -> Result<()> {
+    h.dictation_cancel(&id).await;
+    Ok(())
+}
+
 #[tauri::command]
 async fn test_role(h: H<'_>, role: ModelRole) -> Result<RoleTestResult> {
     h.test_role(role).await.map_err(err)
@@ -1125,6 +1159,14 @@ pub fn run() {
                 responder.respond(response);
             });
         })
+        // Dictation records the microphone in the page (ui/dictation.js).
+        // The page is the app's own; a plugin view is a cross-origin frame
+        // without `allow="microphone"`, so the browser refuses it before
+        // this is asked. The operating system still asks the learner.
+        .on_permission_request(|_, kind| match kind {
+            PermissionKind::Microphone => PermissionResponse::Allow,
+            _ => PermissionResponse::Default,
+        })
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init());
     // Practice reminders are local notifications, on phones only (`mobile`
@@ -1165,6 +1207,9 @@ pub fn run() {
             // which events are the pen, its eraser end and its pressure.
             #[cfg(target_os = "linux")]
             pen::route_to_page(app);
+            // WebKitGTK ships with the microphone API switched off.
+            #[cfg(target_os = "linux")]
+            microphone::enable(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1283,6 +1328,11 @@ pub fn run() {
             focus_dnd,
             reminders::reminder_support,
             reminders::reminders_sync,
+            set_dictation,
+            dictation_start,
+            dictation_audio,
+            dictation_finish,
+            dictation_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("failed to start P's Learning Harness")

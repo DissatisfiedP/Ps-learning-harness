@@ -31,7 +31,11 @@ pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Subscription requests must prepend this to `system[0]`.
 pub const CLAUDE_CODE_PREFIX: &str = "You are Claude Code, Anthropic's official CLI for Claude.";
 pub const BASE_URL: &str = "https://api.anthropic.com/v1";
-const USER_AGENT_VALUE: &str = "claude-cli/2.1.280 (external, cli)";
+/// Where Claude Code's voice dictation connects (`crate::speech`): the API
+/// host's root. The same route exists on claude.ai, whose Cloudflare zone
+/// challenges clients that are not browsers; Claude Code avoids it too.
+pub const VOICE_BASE_URL: &str = "https://api.anthropic.com";
+pub(crate) const USER_AGENT_VALUE: &str = "claude-cli/2.1.280 (external, cli)";
 
 /// A stored subscription grant. `expires_at` is Unix seconds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,6 +273,26 @@ pub(crate) fn headers(
     let ua = HeaderValue::from_static(USER_AGENT_VALUE);
     headers.insert(USER_AGENT, ua);
     crate::catalog::insert(&mut headers, "X-Claude-Code-Session-Id", conversation_id)?;
+    Ok(headers)
+}
+
+/// The three headers Claude Code's voice dictation sends, and no others
+/// (docs/dictation.md): the sign-in, the client's name, and `x-app`, without
+/// which the voice stream answers 403.
+pub(crate) fn voice_headers(credential: &crate::Credential) -> Result<HeaderMap, ProviderError> {
+    let crate::Credential::ClaudeCode(session) = credential else {
+        return Err(ProviderError::Config(
+            "Claude dictation needs a subscription sign-in".into(),
+        ));
+    };
+    let mut headers = HeaderMap::new();
+    crate::catalog::insert(
+        &mut headers,
+        AUTHORIZATION.as_str(),
+        &format!("Bearer {}", session.access_token),
+    )?;
+    headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
+    crate::catalog::insert(&mut headers, "x-app", "cli")?;
     Ok(headers)
 }
 

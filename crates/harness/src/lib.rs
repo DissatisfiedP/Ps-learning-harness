@@ -7,6 +7,7 @@ mod artifacts;
 mod attachments;
 mod branches;
 mod config;
+mod dictation;
 pub mod events;
 pub mod exam;
 mod extraction;
@@ -55,6 +56,7 @@ use tokio::sync::{oneshot, Semaphore};
 
 pub use branches::{Lineage, LineageFeed, LineageInput};
 pub use config::{ModelChoice, ModelRole, Roles, Settings};
+pub use dictation::{DictationChoice, DictationStart};
 pub use events::{AgentEvent, AgentName, Coalescer, Envelope, EventSink};
 pub use extraction::ExtractionStatus;
 pub use files::Mention;
@@ -120,6 +122,11 @@ pub struct ProviderStatus {
     pub account: Option<String>,
     pub base_url: Option<String>,
     pub default_base_url: &'static str,
+    /// It serves chat models, so a role can use it. `false` for a provider
+    /// that only transcribes speech.
+    pub chat: bool,
+    /// What it offers for dictation, when it transcribes speech.
+    pub speech: Option<providers::speech::SpeechSpec>,
 }
 /// In-memory token usage per role (architecture §4.22). Accumulated as model
 /// calls complete; never persisted (derived, device-local).
@@ -236,6 +243,8 @@ pub struct Harness {
     /// Held across a subscription refresh: a rotated refresh token is
     /// single-use, so a second caller waits and takes the first one's result.
     pub(crate) refresh_lock: tokio::sync::Mutex<()>,
+    /// The dictation in progress, if any (`dictation.rs`).
+    pub(crate) dictation: tokio::sync::Mutex<Option<dictation::Recording>>,
     /// Seconds added to the clock exam papers are timed on (see
     /// [`Harness::skew_clock`]); 0 outside tests.
     pub(crate) clock_skew_secs: AtomicI64,
@@ -298,6 +307,7 @@ impl Harness {
             sync: Arc::new(sync::Sync::new(repo, config_dir, Arc::clone(&secrets))),
             secrets,
             refresh_lock: tokio::sync::Mutex::new(()),
+            dictation: tokio::sync::Mutex::new(None),
             clock_skew_secs: AtomicI64::new(0),
         })
         .inspect(|harness: &Self| {
@@ -700,6 +710,8 @@ impl Harness {
                     account,
                     base_url: config.settings.base_urls.get(&id).cloned(),
                     default_base_url: spec.default_base_url,
+                    chat: spec.wire.is_some(),
+                    speech: id.speech(),
                 }
             })
             .collect()

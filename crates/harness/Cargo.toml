@@ -90,6 +90,9 @@ android-native-keyring-store = "1"
 [dev-dependencies]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+# tests/dictation_e2e.rs plays a live speech service's part.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { workspace = true, features = ["sink"] }
 
 [lints]
 workspace = true

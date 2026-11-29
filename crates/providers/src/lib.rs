@@ -12,6 +12,7 @@ pub mod codex_oauth;
 pub mod models;
 mod openai_chat;
 mod openai_responses;
+pub mod speech;
 mod sse;
 pub mod workbuddy;
 
@@ -266,6 +267,8 @@ pub enum ProviderError {
     StreamCut,
     #[error("unexpected response: {0}")]
     Protocol(String),
+    #[error("transcription failed: {0}")]
+    Speech(String),
 }
 
 impl ProviderError {
@@ -475,6 +478,12 @@ fn error_message(body: &str) -> String {
         }
         if let Some(m) = v.get("message").and_then(|m| m.as_str()) {
             return m.to_owned();
+        }
+        // Deepgram's envelope, then the ChatGPT backend's.
+        for key in ["err_msg", "detail"] {
+            if let Some(m) = v.get(key).and_then(|m| m.as_str()) {
+                return m.to_owned();
+            }
         }
     }
     if let Some(title) = body

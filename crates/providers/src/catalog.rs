@@ -17,6 +17,10 @@ pub enum ProviderId {
     Zai,
     Venice,
     Workbuddy,
+    /// Speech-to-text only (`crate::speech`).
+    Deepgram,
+    /// Speech-to-text only here: its hosted Whisper models.
+    Groq,
 }
 
 /// How the learner connects a provider.
@@ -46,8 +50,9 @@ pub enum Credential {
 pub struct ProviderSpec {
     pub id: ProviderId,
     pub name: &'static str,
+    /// The chat wire; `None` for a provider that only transcribes speech.
     #[serde(skip)]
-    pub wire: Wire,
+    pub wire: Option<Wire>,
     pub default_base_url: &'static str,
     pub env_var: &'static str,
     pub credential: CredentialKind,
@@ -56,11 +61,11 @@ pub struct ProviderSpec {
 
 /// Every provider serves its models from a listing endpoint; nothing is
 /// hardcoded here. `crate::models` fetches the list (see `docs/models.md`).
-const SPECS: [ProviderSpec; 9] = [
+const SPECS: [ProviderSpec; 11] = [
     ProviderSpec {
         id: ProviderId::Anthropic,
         name: "Anthropic",
-        wire: Wire::AnthropicMessages,
+        wire: Some(Wire::AnthropicMessages),
         default_base_url: "https://api.anthropic.com/v1",
         env_var: "ANTHROPIC_API_KEY",
         credential: CredentialKind::ApiKey,
@@ -69,7 +74,7 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::ClaudeCode,
         name: "Claude (subscription)",
-        wire: Wire::AnthropicMessages,
+        wire: Some(Wire::AnthropicMessages),
         default_base_url: claude_oauth::BASE_URL,
         env_var: "ANTHROPIC_OAUTH_TOKEN",
         credential: CredentialKind::ClaudeSubscription,
@@ -78,7 +83,7 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::Openai,
         name: "OpenAI",
-        wire: Wire::OpenaiResponses,
+        wire: Some(Wire::OpenaiResponses),
         default_base_url: "https://api.openai.com/v1",
         env_var: "OPENAI_API_KEY",
         credential: CredentialKind::ApiKey,
@@ -87,7 +92,7 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::OpenaiCodex,
         name: "ChatGPT (Codex)",
-        wire: Wire::OpenaiResponses,
+        wire: Some(Wire::OpenaiResponses),
         default_base_url: codex_oauth::BASE_URL,
         env_var: "OPENAI_CODEX_OAUTH_TOKEN",
         credential: CredentialKind::ChatgptSubscription,
@@ -96,7 +101,7 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::Openrouter,
         name: "OpenRouter",
-        wire: Wire::OpenaiChat,
+        wire: Some(Wire::OpenaiChat),
         default_base_url: "https://openrouter.ai/api/v1",
         env_var: "OPENROUTER_API_KEY",
         credential: CredentialKind::ApiKey,
@@ -105,7 +110,7 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::Deepseek,
         name: "DeepSeek",
-        wire: Wire::OpenaiChat,
+        wire: Some(Wire::OpenaiChat),
         default_base_url: "https://api.deepseek.com",
         env_var: "DEEPSEEK_API_KEY",
         credential: CredentialKind::ApiKey,
@@ -114,7 +119,7 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::Zai,
         name: "Z.AI",
-        wire: Wire::OpenaiChat,
+        wire: Some(Wire::OpenaiChat),
         default_base_url: "https://api.z.ai/api/paas/v4",
         env_var: "ZAI_API_KEY",
         credential: CredentialKind::ApiKey,
@@ -123,7 +128,7 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::Venice,
         name: "Venice",
-        wire: Wire::OpenaiChat,
+        wire: Some(Wire::OpenaiChat),
         default_base_url: "https://api.venice.ai/api/v1",
         env_var: "VENICE_API_KEY",
         credential: CredentialKind::ApiKey,
@@ -132,16 +137,34 @@ const SPECS: [ProviderSpec; 9] = [
     ProviderSpec {
         id: ProviderId::Workbuddy,
         name: "WorkBuddy",
-        wire: Wire::OpenaiChat,
+        wire: Some(Wire::OpenaiChat),
         default_base_url: workbuddy::HOST,
         env_var: "WORKBUDDY_API_KEY",
         credential: CredentialKind::WorkbuddyAccount,
         key_url: Some(workbuddy::KEYS_URL),
     },
+    ProviderSpec {
+        id: ProviderId::Deepgram,
+        name: "Deepgram",
+        wire: None,
+        default_base_url: "https://api.deepgram.com/v1",
+        env_var: "DEEPGRAM_API_KEY",
+        credential: CredentialKind::ApiKey,
+        key_url: Some("https://console.deepgram.com/"),
+    },
+    ProviderSpec {
+        id: ProviderId::Groq,
+        name: "Groq",
+        wire: None,
+        default_base_url: "https://api.groq.com/openai/v1",
+        env_var: "GROQ_API_KEY",
+        credential: CredentialKind::ApiKey,
+        key_url: Some("https://console.groq.com/keys"),
+    },
 ];
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 9] = [
+    pub const ALL: [ProviderId; 11] = [
         ProviderId::Anthropic,
         ProviderId::ClaudeCode,
         ProviderId::Openai,
@@ -151,6 +174,8 @@ impl ProviderId {
         ProviderId::Zai,
         ProviderId::Venice,
         ProviderId::Workbuddy,
+        ProviderId::Deepgram,
+        ProviderId::Groq,
     ];
 
     pub fn spec(self) -> &'static ProviderSpec {
@@ -211,7 +236,7 @@ impl ProviderId {
             ProviderId::Deepseek => Some("deepseek"),
             ProviderId::Zai => Some("zai"),
             ProviderId::Venice => Some("venice"),
-            ProviderId::Workbuddy => None,
+            ProviderId::Workbuddy | ProviderId::Deepgram | ProviderId::Groq => None,
         }
     }
 
@@ -243,6 +268,12 @@ impl ProviderId {
                 )?;
                 insert(&mut headers, "X-Title", "P's Learning Harness")?;
             }
+            // Deepgram's own scheme: `Token`, not `Bearer`.
+            ProviderId::Deepgram => insert(
+                &mut headers,
+                AUTHORIZATION.as_str(),
+                &format!("Token {key}"),
+            )?,
             _ => insert(
                 &mut headers,
                 AUTHORIZATION.as_str(),
@@ -259,6 +290,12 @@ impl ProviderId {
         conversation_id: &str,
     ) -> Result<Endpoint, ProviderError> {
         let spec = self.spec();
+        let Some(wire) = spec.wire else {
+            return Err(ProviderError::Config(format!(
+                "{} has no chat models",
+                spec.name
+            )));
+        };
         let base = self.base_url(base_url);
         if self == ProviderId::Workbuddy {
             return workbuddy::endpoint(credential, &base, conversation_id);
@@ -269,7 +306,7 @@ impl ProviderId {
         let mut headers = self.auth_headers(credential)?;
         headers.insert(ACCEPT, HeaderValue::from_static("text/event-stream"));
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        let path = match spec.wire {
+        let path = match wire {
             Wire::OpenaiChat => "/chat/completions",
             Wire::OpenaiResponses => "/responses",
             Wire::AnthropicMessages => "/messages",
@@ -279,7 +316,7 @@ impl ProviderId {
         let extra_body = (self == ProviderId::Venice)
             .then(|| serde_json::json!({ "venice_parameters": { "include_venice_system_prompt": false } }));
         Ok(Endpoint {
-            wire: spec.wire,
+            wire,
             url: format!("{base}{path}"),
             headers,
             claude_code: false,

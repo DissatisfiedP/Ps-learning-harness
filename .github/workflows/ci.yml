@@ -228,9 +228,13 @@ jobs:
       - name: Install the Tauri CLI
         if: steps.tauri-cli.outputs.cache-hit != 'true'
         run: cargo install tauri-cli --version "^2" --locked
-      # Generates the Gradle project into the git-ignored crates/app/gen/android/.
+      # Generates the Gradle project into the git-ignored crates/app/gen/android/,
+      # then adds the microphone permissions dictation needs, which the
+      # generated manifest leaves out.
       - name: Generate the Android project
-        run: cargo tauri android init --ci
+        run: |
+          cargo tauri android init --ci
+          scripts/android-permissions.sh
       # The Gradle wrapper downloads its distribution (~150 MB) from
       # services.gradle.org with a 10 s read timeout and a single attempt, and
       # one slow response failed a whole run. Cache the distribution, keyed by

@@ -55,6 +55,13 @@ pub enum AgentEvent {
     /// session lists and open sessions should be re-read. Sent with an empty
     /// session id.
     RepoChanged,
+    /// A live dictation's transcript so far (`dictation.rs`): the whole
+    /// text, replacing what the last event said. Sent with an empty session
+    /// id.
+    Dictation {
+        id: String,
+        text: String,
+    },
 }
 
 /// Receives `(session_id, event)`. Must not block.
