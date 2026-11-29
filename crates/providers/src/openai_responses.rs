@@ -106,12 +106,15 @@ fn replay_message(m: &crate::Message) -> Vec<Value> {
 #[derive(Default)]
 pub(crate) struct Decoder {
     refused: bool,
-    /// Function calls keyed by call_id: (name, arguments string).
+    /// Function calls in stream order.
     calls: Vec<PartialCall>,
 }
 
+/// A call is announced with two ids: `call_id` (what replay is keyed by) and
+/// `id`, the output item's own (`fc_…`). Argument events carry the item id.
 struct PartialCall {
     id: String,
+    item_id: String,
     name: String,
     arguments: String,
 }
@@ -137,11 +140,14 @@ impl Decode for Decoder {
                 let item = v.get("item").unwrap_or(&Value::Null);
                 match item.get("type").and_then(Value::as_str) {
                     Some("function_call") => {
-                        let id = item
-                            .get("call_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
+                        let text = |key: &str| {
+                            item.get(key)
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned()
+                        };
+                        let id = text("call_id");
+                        let item_id = text("id");
                         let name = item
                             .get("name")
                             .and_then(Value::as_str)
@@ -149,6 +155,7 @@ impl Decode for Decoder {
                             .to_owned();
                         self.calls.push(PartialCall {
                             id,
+                            item_id,
                             name,
                             arguments: String::new(),
                         });
@@ -244,7 +251,9 @@ fn find_call<'a>(calls: &'a mut [PartialCall], id: &str) -> Option<&'a mut Parti
     if id.is_empty() {
         return calls.last_mut();
     }
-    calls.iter_mut().find(|c| c.id == id)
+    calls
+        .iter_mut()
+        .find(|c| c.id == id || (!c.item_id.is_empty() && c.item_id == id))
 }
 
 impl Decoder {

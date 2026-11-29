@@ -247,14 +247,15 @@ async fn responses_two_split_tool_calls_and_reasoning_native() {
         // Text + a reasoning item (kept as Native).
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Planning \"}\n\n",
         "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"enc\",\"summary\":[]}}\n\n",
-        // Call A added, then arguments split.
-        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_a\",\"name\":\"ping\"}}\n\n",
-        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"call_a\",\"delta\":\"{\\\"x\\\":1\"}\n\n",
-        "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"call_a\",\"arguments\":\"{\\\"x\\\":1,\\\"y\\\":2}\"}\n\n",
+        // Call A added (the item's own id differs from its call_id, as on the
+        // real wire; argument events carry the item id), then arguments split.
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_a\",\"call_id\":\"call_a\",\"name\":\"ping\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_a\",\"delta\":\"{\\\"x\\\":1\"}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_a\",\"arguments\":\"{\\\"x\\\":1,\\\"y\\\":2}\"}\n\n",
         // Call B added, arguments split across delta + done.
-        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_b\",\"name\":\"ping\"}}\n\n",
-        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"call_b\",\"delta\":\"{\\\"x\\\":3\"}\n\n",
-        "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"call_b\",\"arguments\":\"{\\\"x\\\":3,\\\"y\\\":4}\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_b\",\"call_id\":\"call_b\",\"name\":\"ping\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_b\",\"delta\":\"{\\\"x\\\":3\"}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_b\",\"arguments\":\"{\\\"x\\\":3,\\\"y\\\":4}\"}\n\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":7}}}\n\n",
     ];
     let (base, _raw) = serve(events.iter().map(|s| s.to_string()).collect()).await;
