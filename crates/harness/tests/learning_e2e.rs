@@ -672,6 +672,93 @@ async fn a_missed_check_refutes_the_known_section() {
     );
 }
 
+/// A miss the app grades itself refutes a known section too (§4): a wrong
+/// choice, or "I don't know". The tutor records no verdict for either, so
+/// the refutation can't wait for `verdict_record`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_miss_graded_by_the_app_refutes_the_known_section() {
+    for (tag, miss) in [
+        ("known-miss-choice", answer("9 V")),
+        ("known-miss-dont-know", json!({ "dontKnow": true })),
+    ] {
+        let script = Arc::new(Script::default());
+        let release = Arc::new(Semaphore::new(0));
+        let base = serve(Arc::clone(&script), Arc::clone(&release)).await;
+        let (repo, config) = temp_dirs(tag);
+        let h = harness(&repo, &config, &base).await;
+
+        let known = plan_with(json!({
+            "targetLevel": "use",
+            "assumedKnown": true,
+            "knownNote": "I already know the divider rule."
+        }));
+        let id = session_awaiting_approval(
+            &h,
+            &script,
+            &release,
+            vec![Reply::Calls("", vec![("w1", "plan_write", known)])],
+        )
+        .await;
+
+        script.push(
+            "tutor",
+            Reply::Calls(
+                "",
+                vec![(
+                    "q1",
+                    "question_ask",
+                    json!({ "role": "check", "level": "use", "nodeId": NODE, "format": "choice",
+                        "prompt": "With 12 V across 3 kΩ and 1 kΩ, what is across the 1 kΩ?",
+                        "options": ["3 V", "9 V"], "answer": "3 V" }),
+                )],
+            ),
+        );
+        approve_now(&h, &id).await;
+
+        script.push(
+            "tutor",
+            Reply::Calls(
+                "",
+                vec![(
+                    "d1",
+                    "section_done",
+                    json!({ "sectionId": "s1", "evidence": "they said they knew it", "carryOver": "-" }),
+                )],
+            ),
+        );
+        script.push("tutor", Reply::Text("Let me teach this one after all."));
+        h.answer(&id, "q1", miss).await.unwrap();
+        h.wait_background(&id).await;
+
+        let refuted: Vec<Value> = ops(&h, &id)
+            .into_iter()
+            .filter_map(|o| match &o {
+                Op::KnownRefuted(_) => Some(serde_json::to_value(&o).unwrap()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(refuted.len(), 1, "{tag}: {refuted:?}");
+        assert_eq!(refuted[0]["sectionId"], "s1", "{tag}");
+        assert_eq!(refuted[0]["questionId"], "q1", "{tag}");
+
+        let st = h.session_state(&id).unwrap();
+        assert_eq!(st.known_refuted, ["s1"], "{tag}");
+        assert!(st.completed_sections.is_empty(), "{tag}");
+        // The normal gate is back: the idea needs a passing check.
+        let done = results(&h, &id, "section_done");
+        assert_eq!(done.len(), 1, "{tag}: {done:?}");
+        assert!(
+            done[0].1 && done[0].0.contains("no passing check question yet"),
+            "{tag}: {done:?}"
+        );
+        assert!(
+            script.unexpected.lock().unwrap().is_empty(),
+            "{tag} unexpected: {:?}",
+            script.unexpected.lock().unwrap()
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Hunts and the frontier (§5)
 // ---------------------------------------------------------------------------

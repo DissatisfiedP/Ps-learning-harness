@@ -1291,8 +1291,10 @@ impl Harness {
         // A known section's check was missed: code records it here (§4). The
         // section un-greys and falls back to the normal per-node gate; the
         // tutor teaches it on the spot, so there is no planner job and no
-        // phase change.
-        self.refute_known_section(session_id, ops, qid, &question, args)?;
+        // phase change. (A miss graded by code is recorded in `answer`.)
+        if verdict != "correct" {
+            self.refute_known_section(session_id, ops, qid, &question)?;
+        }
         // Evidence for the learner model (§4.8). An "I don't know" was
         // recorded when it was sent. A regrade appends a second outcome for
         // the same question; the log's reader keeps the latest, as the gates
@@ -1338,20 +1340,18 @@ impl Harness {
         Ok(())
     }
 
-    /// Append `knownRefuted` when a missed check lands on the current,
-    /// assumed-known, not-yet-refuted section (§4). Only a `check` question
-    /// counts: a prediction is not the section's exit evidence.
+    /// Append `knownRefuted` when the missed question `question_id` lands on
+    /// the current, assumed-known, not-yet-refuted section (§4). The caller
+    /// has established the miss: the tutor's verdict, or the app's own
+    /// grading of a choice answer or an "I don't know". Only a `check`
+    /// question counts: a prediction is not the section's exit evidence.
     fn refute_known_section(
         &self,
         session_id: &str,
         ops: &[Op],
         question_id: &str,
         question: &Value,
-        args: &Value,
     ) -> Result<(), Error> {
-        if opt_str(args, "verdict") == Some("correct") {
-            return Ok(());
-        }
         if question.get("role").and_then(Value::as_str) != Some("check") {
             return Ok(());
         }
@@ -2706,7 +2706,9 @@ impl Harness {
             result_op(&call, &content.to_string(), false, None),
         )?;
         // Graded here, by code: a choice answer, or "I don't know" (which is
-        // never graded by the tutor's verdict). Evidence for §4.8.
+        // never graded by the tutor's verdict). Evidence for §4.8; and a miss
+        // on a known section's check refutes it (§4), exactly as a miss the
+        // tutor grades does.
         if pending.name == "question_ask" {
             let verdict = if content.get("dontKnow").and_then(Value::as_bool) == Some(true) {
                 Some(crate::learner::Verdict::Dontknow)
@@ -2718,6 +2720,9 @@ impl Harness {
             };
             if let Some(verdict) = verdict {
                 let ops = self.learn_ops(session_id)?;
+                if verdict != crate::learner::Verdict::Correct {
+                    self.refute_known_section(session_id, &ops, call_id, &pending.args)?;
+                }
                 self.record_outcome(session_id, &ops, call_id, verdict, None)?;
             }
         }

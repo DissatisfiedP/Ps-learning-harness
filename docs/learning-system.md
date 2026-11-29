@@ -531,6 +531,23 @@ reintroduce hunts on a course or exam goal; `session_state.hunt` had no per-hunt
 section's hunt card read as live; calibration dropped probe verdicts. The bullets they touch cite the
 new evidence.
 
+**Follow-up pass, 2026-11-29.** A review of the code against this document found three defects,
+now fixed with tests:
+- A known section was refuted only when the tutor graded the miss. A wrong choice answer and an
+  "I don't know" are graded by the app, so neither wrote `knownRefuted` and the section still closed
+  on one later pass. `Harness::answer` now refutes on a miss it grades itself (e2e
+  `a_miss_graded_by_the_app_refutes_the_known_section`).
+- Once the learner had switched a hunt on, the planner could no longer revise the plan after that
+  section was completed: replay writes the toggle onto `hunt.enabled`, `plan_write` may never send
+  it, and the completed-section comparison read the difference as a change. The comparison now
+  leaves out `hunt.enabled`, as it does install state (unit test
+  `a_completed_section_whose_hunt_the_learner_switched_on_can_be_restated`).
+- An "I don't know" on a check left no entry in the node's checks, so the pass that followed it
+  counted as the idea's first check and `section_done` asked for a third question (§13.2 says "an
+  earlier answered check"). Replay now records it with the verdict `dontknow`: never a pass, never
+  in calibration, and the earlier check the re-check gate looks for (unit test
+  `a_dont_know_on_a_check_is_the_ideas_earlier_answered_check`).
+
 **Levels**
 - [x] `levels` flag on; `targetLevel` on every section; `level` on every probe and check question.
   (`agent.rs:341` sets the flag; `question_ask` refuses a probe or check without a level, `agent.rs:2549`; the measure schema lists `level` as required and the teach schema offers it with the rule in its description — not as required, because a `predict` carries none — `tools.rs` `question_ask`, test `goal_and_question_schemas_carry_the_learning_system_fields`; `probe_done` carries `levelReached`, `tools.rs` schema; the plan schema offers `targetLevel` on each section, `tools.rs:363`, and `check_plan` refuses an unknown one.)

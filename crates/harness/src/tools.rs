@@ -12,7 +12,7 @@ use providers::ToolSpec;
 use serde_json::{json, Value};
 
 use crate::plugins::PluginManifest;
-use crate::state::{Level, Phase, Plan, Section, SessionState, Track};
+use crate::state::{Hunt, Level, Phase, Plan, Section, SessionState, Track};
 
 /// Most plugins one section may have (architecture §4.20).
 pub const MAX_PLUGINS_PER_SECTION: usize = 3;
@@ -1431,14 +1431,20 @@ fn goal_purpose(state: &SessionState) -> &str {
         .unwrap_or("")
 }
 
+/// Whether two versions of a section hold the same plan content. What the
+/// plan doesn't own is left out: install state is the device's, and whether a
+/// hunt is switched on is the learner's (replay writes their toggle onto
+/// `hunt.enabled`, and `plan_write` can never send `true`).
 fn same_section(a: &Section, b: &Section) -> bool {
-    Section {
+    let plan_content = |s: &Section| Section {
         needs_install: Vec::new(),
-        ..a.clone()
-    } == Section {
-        needs_install: Vec::new(),
-        ..b.clone()
-    }
+        hunt: s.hunt.clone().map(|hunt| Hunt {
+            enabled: false,
+            ..hunt
+        }),
+        ..s.clone()
+    };
+    plan_content(a) == plan_content(b)
 }
 
 fn is_slug(id: &str) -> bool {
@@ -1958,6 +1964,31 @@ mod tests {
         // Changing a completed section is invalid.
         let mut changed = base();
         changed["sections"][0]["exit"] = json!("different");
+        assert!(validate_plan(&plan(changed), &s, &[], &installable())
+            .join(" ")
+            .contains("completed section `s1` was changed"));
+    }
+
+    /// Replay writes the learner's hunt toggle onto the plan it hands the
+    /// gates, and the planner may never send `enabled`: a completed section
+    /// restated as planned is unchanged.
+    #[test]
+    fn a_completed_section_whose_hunt_the_learner_switched_on_can_be_restated() {
+        let mut hunted = base();
+        hunted["explore"] = json!("suggest");
+        hunted["sections"][0]["hunt"] = json!({ "available": true, "reason": "lore" });
+        let mut replayed = plan(hunted.clone());
+        replayed.sections[0].hunt.as_mut().unwrap().enabled = true;
+        let mut s = state();
+        s.plan = Some(replayed);
+        s.approved_version = Some(1);
+        s.completed_sections = vec!["s1".into()];
+        let problems = validate_plan(&plan(hunted.clone()), &s, &[], &installable());
+        assert!(problems.is_empty(), "{problems:?}");
+
+        // The hunt the planner wrote is still plan content.
+        let mut changed = hunted;
+        changed["sections"][0]["hunt"]["reason"] = json!("a different reason");
         assert!(validate_plan(&plan(changed), &s, &[], &installable())
             .join(" ")
             .contains("completed section `s1` was changed"));

@@ -159,6 +159,15 @@ pub fn replay_state(ops: &[Op]) -> SessionState {
                                     {
                                         graded.insert(t.call_id.clone(), correct);
                                     }
+                                } else if v.get("dontKnow").and_then(Value::as_bool) == Some(true) {
+                                    // "I don't know" on a check is an answered
+                                    // check that didn't pass: the node's exit
+                                    // evidence holds it, so the re-check gate
+                                    // counts the next check as a later one, as
+                                    // it does after a wrong answer. It carries
+                                    // no confidence, so it stays out of
+                                    // calibration.
+                                    record_verdict(&mut s, &calls, &t.call_id, "dontknow");
                                 }
                             }
                         }
@@ -1403,6 +1412,61 @@ mod tests {
         ));
         more.push(result("v2", "verdict_record", "ok", false));
         assert!(replay_state(&more).node_passed("n1"));
+    }
+
+    /// "I don't know" on a check is an answered check: the next check of the
+    /// idea is a later one for the re-check gate, as after a wrong answer.
+    #[test]
+    fn a_dont_know_on_a_check_is_the_ideas_earlier_answered_check() {
+        let check = |id: &str| {
+            call(
+                id,
+                "question_ask",
+                serde_json::json!({"role":"check","nodeId":"n1","level":"use"}),
+            )
+        };
+        let pass = |id: &str, verdict_id: &str| {
+            vec![
+                check(id),
+                result(id, "question_ask", r#"{"answer":"3 V"}"#, false),
+                call(
+                    verdict_id,
+                    "verdict_record",
+                    serde_json::json!({"questionId":id,"verdict":"correct"}),
+                ),
+                result(verdict_id, "verdict_record", "ok", false),
+            ]
+        };
+        let section = hunt_section("s1", false);
+        let start = vec![plan_with_sections(vec![section.clone()]), in_section("s1")];
+
+        // One pass alone is the idea's first check: no re-check yet.
+        let mut cold = start.clone();
+        cold.extend(pass("q2", "v2"));
+        assert!(!replay_state(&cold).section_rechecked_at(&section, Level::Use));
+
+        let mut ops = start;
+        ops.push(check("q1"));
+        ops.push(result(
+            "q1",
+            "question_ask",
+            r#"{"answer":"","dontKnow":true}"#,
+            false,
+        ));
+        let s = replay_state(&ops);
+        assert_eq!(s.checks["n1"].len(), 1);
+        assert_eq!(s.checks["n1"][0].verdict, "dontknow");
+        assert!(!s.node_passed("n1"), "a don't-know never passes");
+        assert!(s.node_levels.is_empty());
+
+        ops.extend(pass("q2", "v2"));
+        let s = replay_state(&ops);
+        assert!(s.node_passed("n1"));
+        assert!(
+            s.section_rechecked_at(&section, Level::Use),
+            "the pass follows an answered check of the same idea"
+        );
+        assert!(s.calibration.is_none());
     }
 
     #[test]
