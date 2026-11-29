@@ -434,6 +434,29 @@
           <p class="status" id="writing-style-status" role="status"></p>
         </div>
       </section>
+      <section class="settings-section" aria-labelledby="dictation-heading">
+        <h2 id="dictation-heading">Dictation</h2>
+        <p class="help">Speak instead of typing. With a service chosen, a Dictate button sits under the fields you write in. What you say is sent to that service to be turned into text.</p>
+        <div class="field">
+          <label for="dictation-provider">Service</label>
+          <select class="input" id="dictation-provider" aria-describedby="dictation-hint"></select>
+          <p class="help" id="dictation-hint"></p>
+        </div>
+        <div class="field" id="dictation-model-field" hidden>
+          <label for="dictation-model">Model</label>
+          <input class="input" id="dictation-model" autocomplete="off" spellcheck="false" aria-describedby="dictation-model-help" />
+          <p class="help" id="dictation-model-help">Leave it empty for the one shown.</p>
+        </div>
+        <div class="field" id="dictation-language-field" hidden>
+          <label for="dictation-language">Language you speak</label>
+          <input class="input" id="dictation-language" autocomplete="off" spellcheck="false" placeholder="For example en or fi" aria-describedby="dictation-language-help" />
+          <p class="help" id="dictation-language-help">A language code. Leave it empty to let the service decide.</p>
+        </div>
+        <div class="actions">
+          <button class="btn secondary" id="dictation-save" type="button" disabled>Save</button>
+        </div>
+        <p class="status" id="dictation-status" role="status"></p>
+      </section>
       <section class="settings-section" aria-labelledby="focus-heading">
         <h2 id="focus-heading">Focus</h2>
         <div class="focus-choice" id="focus-choice">

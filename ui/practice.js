@@ -19,6 +19,7 @@ import { confidenceField, confidenceLabel } from './cards.js';
 import { enhanceLive } from './content.js';
 import { calibrationBlock } from './fieldguide.js';
 import { NUDGE_TEXT, nudgeEl, takeNudge } from './focus.js';
+import { dictate } from './dictation.js';
 import { renderMarkdown } from './markdown.js';
 import { LiveReply, assistantEl } from './reply.js';
 import { createExamPaper } from './exam.js';
@@ -727,6 +728,7 @@ export function createPractice(deps) {
     ta.dataset.first = '';
     ta.addEventListener('input', () => persistDraft(p.problemId, { text: ta.value }));
     field.append(label, ta);
+    dictate(ta);
     // A drawing kept with the draft; one the device no longer has (staging
     // is cleared at a restart) is dropped rather than shown broken.
     const slot = sketchSlot(`your answer to problem ${p.index + 1}`);

@@ -24,6 +24,16 @@ const startingPointStatus = document.getElementById('starting-point-status');
 const writingStyleInput = document.getElementById('writing-style-input');
 const writingStyleSave = document.getElementById('writing-style-save');
 const writingStyleStatus = document.getElementById('writing-style-status');
+const dictationEls = {
+  provider: document.getElementById('dictation-provider'),
+  hint: document.getElementById('dictation-hint'),
+  modelField: document.getElementById('dictation-model-field'),
+  model: document.getElementById('dictation-model'),
+  languageField: document.getElementById('dictation-language-field'),
+  language: document.getElementById('dictation-language'),
+  save: document.getElementById('dictation-save'),
+  status: document.getElementById('dictation-status'),
+};
 
 const THEME_KEY = 'lh.theme';
 
@@ -71,6 +81,13 @@ export function initSettings(h) {
     writingStyleStatus.textContent = '';
   });
   writingStyleSave?.addEventListener('click', saveWritingStyle);
+  dictationEls.provider?.addEventListener('change', () => {
+    // A model belongs to its service.
+    dictationEls.model.value = '';
+    showDictationFields();
+  });
+  for (const input of [dictationEls.model, dictationEls.language]) input?.addEventListener('input', showDictationFields);
+  dictationEls.save?.addEventListener('click', saveDictation);
   renderDndRow();
   initReminders();
   initSections('providers', 'sync');
@@ -127,6 +144,73 @@ async function saveWritingStyle() {
   } catch (e) {
     writingStyleStatus.textContent = message(e);
     writingStyleStatus.classList.add('error');
+  }
+}
+
+// ---------- dictation (docs/dictation.md; ui-design §7.7.7) ----------
+
+/** A choice with its empty fields as `null`, so two of them compare by value. */
+const dictationShape = (c) => (c ? { provider: c.provider, model: c.model ?? null, language: c.language ?? null } : null);
+const sameDictation = (a, b) => JSON.stringify(dictationShape(a)) === JSON.stringify(dictationShape(b));
+
+/** What the form holds now, as the choice Save would store; `null` is Off. */
+function dictationDraft() {
+  const provider = dictationEls.provider.value;
+  if (!provider) return null;
+  return { provider, model: dictationEls.model.value.trim() || null, language: dictationEls.language.value.trim() || null };
+}
+
+/** Shows the stored choice, unless the learner is in the middle of changing it. */
+function renderDictation() {
+  if (!dictationEls.provider || !dictationEls.save.disabled) return;
+  const choice = settings.dictation ?? null;
+  // The services that can be chosen: connected ones, and the stored one even
+  // if its key has since been removed, so the form says what is wrong.
+  const offered = providers.filter((p) => p.speech && (p.source || p.id === choice?.provider));
+  dictationEls.provider.textContent = '';
+  dictationEls.provider.append(new Option('Off', ''));
+  for (const p of offered) dictationEls.provider.append(new Option(p.source ? p.name : `${p.name} (not connected)`, p.id));
+  dictationEls.provider.value = choice?.provider ?? '';
+  dictationEls.model.value = choice?.model ?? '';
+  dictationEls.language.value = choice?.language ?? '';
+  showDictationFields();
+}
+
+/** The fields and the hint that go with the service selected in the form. */
+function showDictationFields() {
+  const p = providers.find((x) => x.id === dictationEls.provider.value);
+  dictationEls.modelField.hidden = !p?.speech?.defaultModel;
+  dictationEls.model.placeholder = p?.speech?.defaultModel ?? '';
+  dictationEls.languageField.hidden = !p;
+  let hint = '';
+  if (!p) {
+    const any = providers.some((x) => x.speech && x.source);
+    const names = providers.filter((x) => x.speech).map((x) => x.name).join(', ');
+    if (!any && names) hint = `Connect one of these under Models → Providers first: ${names}.`;
+  } else if (!p.source) {
+    hint = 'Not connected. Connect it under Models → Providers.';
+  } else {
+    hint = p.speech.live ? 'Your words appear while you speak.' : 'Your words appear when you stop.';
+  }
+  dictationEls.hint.textContent = hint;
+  dictationEls.save.disabled = sameDictation(dictationDraft(), settings.dictation);
+  dictationEls.status.textContent = '';
+}
+
+async function saveDictation() {
+  const choice = dictationDraft();
+  dictationEls.status.classList.remove('error');
+  dictationEls.status.textContent = 'Saving…';
+  try {
+    await call('set_dictation', { choice });
+    if (choice) settings.dictation = choice;
+    else delete settings.dictation;
+    dictationEls.save.disabled = true;
+    dictationEls.status.textContent = choice ? 'Saved. Dictate is under the fields you write in.' : 'Dictation is off.';
+    hooks.changed({ providers, settings });
+  } catch (e) {
+    dictationEls.status.textContent = message(e);
+    dictationEls.status.classList.add('error');
   }
 }
 
@@ -299,7 +383,7 @@ export async function openSettings({ to = null } = {}) {
       el.classList.add('error');
     }
   }
-  if (to === 'providers' || (to === 'model' && !connected().length)) {
+  if (to === 'providers' || (to === 'model' && !chatProviders().length)) {
     const heading = expandSection('providers');
     heading.scrollIntoView({ block: 'start' });
     heading.focus({ preventScroll: true });
@@ -325,10 +409,13 @@ async function reload() {
   renderModelForm();
   renderStartingPoint();
   renderWritingStyle();
+  renderDictation();
   hooks.changed({ providers, settings });
 }
 
 const connected = () => providers.filter((p) => p.source);
+/** The connected providers a role can use; one that only transcribes speech is not among them. */
+const chatProviders = () => connected().filter((p) => p.chat !== false);
 
 /** The Providers help line names where keys are kept; a fallback or an unreachable store adds a notice. */
 async function renderSecretStorage() {
@@ -421,7 +508,7 @@ function roleFieldset(info, required) {
   const role = info.role;
   const choice = roleChoice(role);
   const unset = !choice;
-  const options = connected();
+  const options = chatProviders();
   const el = document.createElement('fieldset');
   el.className = 'role';
   el.dataset.role = role;
@@ -677,7 +764,7 @@ function keyRow(p, label, say) {
     say('Saving…');
     try {
       await call('save_api_key', { provider: p.id, key });
-      await autoPick(p.id);
+      if (p.chat !== false) await autoPick(p.id);
       say(`${p.name} connected.`);
       models.delete(p.id);
       await reload();
@@ -719,6 +806,12 @@ function removeButton(p, label, say) {
 }
 
 function keyBody(p, body, say) {
+  if (p.chat === false) {
+    const note = document.createElement('p');
+    note.className = 'help';
+    note.textContent = 'For dictation only: choose it under Learning → Dictation.';
+    body.append(note);
+  }
   if (p.source === 'saved') {
     body.append(removeButton(p, 'Remove key', say));
   } else {

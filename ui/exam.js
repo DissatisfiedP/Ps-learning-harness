@@ -16,6 +16,7 @@
 import { sketchFigure, sketchSlot } from './attachment.js';
 import { confidenceField, confidenceLabel } from './cards.js';
 import { confirmDialog } from './dialog.js';
+import { dictate } from './dictation.js';
 import { assistantEl } from './reply.js';
 
 // ---------- small pieces ----------
@@ -684,6 +685,7 @@ export function createExamPaper({ slot, cmd, announce, prose, handedIn, ctx, ref
       ta.addEventListener('input', () => changed(p.problemId, { text: ta.value }));
       if (i === 0) ta.dataset.first = '';
       field.append(lab, ta);
+      dictate(ta);
       // A drawing kept with the draft (saved with the paper, so it survives a restart).
       const sketch = sketchSlot(`your answer to problem ${p.index + 1}`);
       st.slots.set(p.problemId, sketch);

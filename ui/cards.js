@@ -5,6 +5,7 @@
 
 import { artifactFigure } from './artifacts.js';
 import { enhanceLive } from './content.js';
+import { dictate } from './dictation.js';
 import { sketchFigure, sketchSlot } from './attachment.js';
 import { calibrationBlock, fieldGuide } from './fieldguide.js';
 import { escapeHtml, renderMarkdown } from './markdown.js';
@@ -38,6 +39,7 @@ function textareaField(label, { placeholder = '', rows = 3, value = '', classNam
   ta.placeholder = placeholder;
   ta.value = value;
   wrap.append(l, ta);
+  dictate(ta);
   return { wrap, input: ta };
 }
 

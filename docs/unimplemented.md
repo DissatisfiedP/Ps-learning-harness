@@ -37,6 +37,11 @@ built, except the items below. What remains is mostly **proof**, not code.
   lock ran only with an injected platform. libgit2 and OpenSSL are built from source on Android, but nothing has
   synced from a phone.
 - **Secure storage is proven on Linux only** (GNOME keyring, live). The macOS/iOS keychain, Windows Credential
+- **Dictation is proven with one service on one platform** (`docs/dictation.md` §7). The Claude subscription has
+  transcribed real speech, recorded in the app on Linux from a development build; its live text was measured from
+  a test client and not yet seen in the app. The other seven services are proven against local servers that play
+  their part, with no working key or sign-in tried. WKWebView, WebView2, Android WebView and the Nix package's
+  WebKitGTK have not recorded. The Claude and ChatGPT subscription routes are undocumented.
   Manager and Android Keystore paths compile but have never run on those systems.
 - **Native plugins that run programs were tested against stand-ins.** `sandbox` never ran against a real
   Podman/Docker (none installed here; a fake runtime script stood in), and the practice answer scripts never ran

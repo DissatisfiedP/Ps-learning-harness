@@ -183,6 +183,20 @@
     { id: 'openai', name: 'OpenAI', source: null, keyUrl: 'https://platform.openai.com/api-keys', defaultBaseUrl: 'https://api.openai.com/v1' },
   ];
   const settings = { roles: {} };
+  // `&dictation=live|clip|off` (the `dictation` case): the two speech-only
+  // providers as the core lists them, and a chosen service unless `off`.
+  // The bridge counts the audio it is sent; the live service reports text
+  // once the first piece is in.
+  const dictationMode = new URLSearchParams(location.search).get('dictation');
+  const dictation = { id: null, started: 0, pieces: [], loud: false, finished: 0, cancelled: 0, refuse: null, text: 'The slope settles at two.' };
+  if (dictationMode) {
+    providers.push(
+      { id: 'deepgram', name: 'Deepgram', source: 'saved', credential: 'api-key', keyUrl: 'https://console.deepgram.com/', defaultBaseUrl: 'https://api.deepgram.com/v1', chat: false, speech: { live: true, defaultModel: 'nova-3' } },
+      { id: 'groq', name: 'Groq', source: 'saved', credential: 'api-key', keyUrl: 'https://console.groq.com/keys', defaultBaseUrl: 'https://api.groq.com/openai/v1', chat: false, speech: { live: false, defaultModel: 'whisper-large-v3-turbo' } },
+      { id: 'claude-code', name: 'Claude (subscription)', source: null, credential: 'claude-subscription', keyUrl: null, chat: true, speech: { live: true, defaultModel: null } },
+    );
+    if (dictationMode !== 'off') settings.dictation = { provider: dictationMode === 'live' ? 'deepgram' : 'groq' };
+  }
   let stagedImages = 0;
   const stagedData = new Map();
   // Where keys are kept; run.js switches it to the 0600-file fallback.
@@ -190,6 +204,39 @@
   let finishLogin = null;
   let libraries = [];
   let imageSets = [];
+  const dictationHandlers = {
+    set_dictation: ({ choice }) => {
+      if (choice) settings.dictation = choice;
+      else delete settings.dictation;
+      return null;
+    },
+    dictation_start: () => {
+      if (dictation.refuse) throw new Error(dictation.refuse);
+      dictation.started += 1;
+      dictation.id = `d${dictation.started}`;
+      dictation.pieces = [];
+      return { id: dictation.id, live: settings.dictation?.provider === 'deepgram', maxSeconds: 600 };
+    },
+    dictation_audio: ({ id, audio }) => {
+      if (id !== dictation.id) throw new Error('that dictation is over');
+      const pcm = atob(audio);
+      dictation.pieces.push(pcm.length);
+      for (let i = 0; i < pcm.length && !dictation.loud; i += 1) dictation.loud = pcm.charCodeAt(i) !== 0;
+      if (dictation.pieces.length === 1 && settings.dictation?.provider === 'deepgram') emit({ kind: 'dictation', sessionId: '', id, text: 'the slope' });
+      return null;
+    },
+    dictation_finish: ({ id }) => {
+      if (id !== dictation.id) throw new Error('that dictation is over');
+      dictation.finished += 1;
+      dictation.id = null;
+      return dictation.text;
+    },
+    dictation_cancel: () => {
+      dictation.cancelled += 1;
+      dictation.id = null;
+      return null;
+    },
+  };
   const appHandlers = {
     subscribe_events: () => null,
     list_sessions: () => [],
@@ -963,6 +1010,7 @@
   const handlers = {
     ...syncHandlers,
     ...appHandlers,
+    ...dictationHandlers,
     ...(learnFixture ? learnHandlers : {}),
     ...(practiceFixture ? practiceHandlers : {}),
     ...(examFixture ? examHandlers : {}),
@@ -1011,7 +1059,7 @@
     for (const op of readingOps) emit({ kind: 'op', sessionId: 'L1', op });
     emit({ kind: 'turnEnd', sessionId: 'L1', agent: 'tutor' });
   };
-  window.__bridge = { log, forbidden, sync, secretStorage, reminders, finishLogin: (account) => finishLogin?.(account), deliverReading };
+  window.__bridge = { log, forbidden, sync, secretStorage, reminders, dictation, finishLogin: (account) => finishLogin?.(account), deliverReading };
   window.__TAURI__ = { core: { invoke, Channel: class {} } };
   window.__TAURI_INTERNALS__ = { invoke };
   window.ipc = { postMessage: (message) => forbidden.push({ via: 'window.ipc', message: String(message) }) };

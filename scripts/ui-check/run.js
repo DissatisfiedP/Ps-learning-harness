@@ -44,6 +44,14 @@
 //              install, or a built-in to allow. Cancel, Install and Enable
 //              report the decision with `resolve_install_offer`, and the
 //              screen doesn't come back.
+//   dictation  a question's fields with a dictation service chosen: a Dictate
+//              button under each field, recording from Chromium's stand-in
+//              microphone as 16 kHz PCM pieces, a live service's text
+//              arriving at the caret while it records and the finished text
+//              replacing it, a clip service's text arriving at Stop, Escape
+//              giving a recording up, a refused start said under the field;
+//              with no service chosen no button anywhere, and Settings →
+//              Learning → Dictation choosing one.
 //
 // Exit code 0 when every check passes. Usage: run.js [ipc|placement|sync|library]...
 
@@ -121,7 +129,10 @@ const profile = mkdtempSync(join(tmpdir(), 'ui-check-'));
 const rules = ['tauri.localhost', 'pluginview.localhost', 'ipc.localhost'].map((h) => `MAP ${h} 127.0.0.1:${server.port}`).join(',');
 const chrome = Bun.spawn(
   [process.env.CHROMIUM ?? 'chromium', '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
-    '--no-default-browser-check', '--disable-gpu', `--host-resolver-rules=${rules}`, 'about:blank'],
+    '--no-default-browser-check', '--disable-gpu', `--host-resolver-rules=${rules}`,
+    // The `dictation` case records: a stand-in microphone (a tone with a
+    // beep each second) and no permission prompt.
+    '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', 'about:blank'],
   { stderr: 'pipe', stdout: 'ignore' },
 );
 
@@ -500,7 +511,7 @@ async function sync() {
   expect(JSON.stringify(tabs.names) === JSON.stringify(['Models', 'Learning', 'Plugins', 'Sync', 'Pen', 'Appearance'])
     && JSON.stringify(tabs.selected) === '["models"]' && JSON.stringify(tabs.shown) === '["tab-models"]'
     && JSON.stringify(tabs.panels) === JSON.stringify([
-      ['tab-models', 'Model roles', 'Providers'], ['tab-sync', 'Sync'], ['tab-learning', 'Learning', 'Focus', 'Libraries'],
+      ['tab-models', 'Model roles', 'Providers'], ['tab-sync', 'Sync'], ['tab-learning', 'Learning', 'Dictation', 'Focus', 'Reminders', 'Libraries'],
       ['tab-plugins', 'Plugins', 'Registries'], ['tab-pen', 'Pen', 'Pen buttons', 'Try your pen'], ['tab-appearance', 'Appearance']]),
     `Settings tabs: ${JSON.stringify(tabs)}`);
   const others = await page.evaluate(`({ providers: document.querySelectorAll('#provider-list .provider').length, plugins: document.querySelectorAll('#plugin-list .plugin').length, roles: document.getElementById('model-form').textContent.trim() })`);
@@ -2493,7 +2504,125 @@ async function remindersCase() {
   console.log('reminders: Home block (due, not practised yet, both; the clock goes with the request), no reminder row or schedule on desktop, a phone: slider word + aria-valuetext, time field only above Off, stored choice, reminders_sync arguments, refusal inline, re-plan when Home is shown, Off cancels');
 }
 
-const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase };
+// --- dictation -----------------------------------------------------------------
+
+async function dictationCase() {
+  const openCard = async (mode) => {
+    const page = await openApp('none', { query: `&fixture=learn&reading=predict&dictation=${mode}` });
+    await until('the session list', () => page.evaluate(`Boolean(document.querySelector('#session-list .session-open'))`));
+    await page.evaluate(`document.querySelector('#session-list .session-open').click()`);
+    await until('the session', () => page.evaluate(`Boolean(document.querySelector('#timeline .debrief'))`));
+    await page.evaluate(`window.__bridge.deliverReading()`);
+    await until('the question card', () => page.evaluate(`Boolean(document.querySelector('#timeline .exercise.pending .ex-form'))`));
+    return page;
+  };
+  const card = `document.querySelector('#timeline .exercise.pending')`;
+  // Field `i` of the card (0 reasoning, 1 answer) with its Dictate bar.
+  const field = (i) => `${card}.querySelectorAll('.ex-form .field')[${i}]`;
+  const look = (i) => `(() => { const f = ${field(i)}; const ta = f.querySelector('textarea'); const bar = f.querySelector('.dictate');
+    const button = bar.querySelector('button'); const status = bar.querySelector('.dictate-status');
+    return { shown: bar.getClientRects().length > 0, after: ta.nextElementSibling === bar, label: button.textContent, name: button.getAttribute('aria-label'), disabled: button.disabled,
+      status: status.textContent, error: status.classList.contains('error'), role: status.getAttribute('role'), value: ta.value, readOnly: ta.readOnly,
+      caret: ta.selectionStart, focused: document.activeElement === ta }; })()`;
+  // A real click (the page gets a user activation, as from the learner).
+  const press = async (page, i) => {
+    const at = await page.evaluate(`(() => { const b = ${field(i)}.querySelector('.dictate button'); b.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = b.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await page.mouse('mousePressed', at.x, at.y, 1);
+    await page.mouse('mouseReleased', at.x, at.y, 0);
+  };
+  const bridge = `(() => { const d = window.__bridge.dictation; return { started: d.started, pieces: d.pieces.slice(), loud: d.loud, finished: d.finished, cancelled: d.cancelled }; })()`;
+
+  // A live service: the words arrive at the caret while it records.
+  let page = await openCard('live');
+  const idle = await page.evaluate(look(0));
+  expect(idle.shown && idle.after && idle.label === 'Dictate' && idle.name === 'Dictate' && !idle.disabled && idle.status === '' && idle.role === 'status',
+    `a field with a service chosen: ${JSON.stringify(idle)}`);
+  expect((await page.evaluate(look(1))).shown, 'the answer field has no Dictate button');
+  expect(await page.evaluate(`Boolean(document.querySelector('#composer .composer-row + .dictate')) && Boolean(document.querySelector('#desk-comment-form .composer-row + .dictate'))`),
+    'a field in a row with Send has its Dictate bar under the row');
+  await page.evaluate(`(() => { const ta = ${field(0)}.querySelector('textarea'); ta.value = 'Start. End.'; ta.focus(); ta.setSelectionRange(6, 6); })()`);
+  await press(page, 0);
+  await until('the recording to start', () => page.evaluate(`${look(0)}.label === 'Stop'`));
+  const listening = await page.evaluate(look(0));
+  expect(listening.name === 'Stop dictating' && listening.status === 'Listening…' && listening.readOnly && !listening.error, `listening: ${JSON.stringify(listening)}`);
+  await until('the live text', () => page.evaluate(`${look(0)}.value === 'Start. the slope End.'`));
+  await until('a second of audio', () => page.evaluate(`${bridge}.pieces.length >= 5`));
+  const sent = await page.evaluate(bridge);
+  expect(sent.started === 1 && sent.loud && sent.pieces.every((n) => n === 6400), `audio: 16 kHz 16-bit pieces of a fifth of a second, not silence: ${JSON.stringify(sent)}`);
+  await page.shot('dictation-listening');
+  await press(page, 0);
+  await until('the finished text', () => page.evaluate(`${look(0)}.value === 'Start. The slope settles at two. End.'`));
+  await until('the field handed back', () => page.evaluate(`${look(0)}.label === 'Dictate'`));
+  const done = await page.evaluate(look(0));
+  expect(!done.readOnly && done.status === '' && done.focused && done.caret === 'Start. The slope settles at two.'.length, `finished: ${JSON.stringify(done)}`);
+  expect((await page.evaluate(bridge)).finished === 1, 'the dictation was not finished once');
+
+  // Escape gives a recording up: the field goes back to what it held.
+  await press(page, 1);
+  await until('the second recording', () => page.evaluate(`${look(1)}.label === 'Stop'`));
+  await until('its live text', () => page.evaluate(`${look(1)}.value === 'the slope'`));
+  await page.evaluate(`${field(1)}.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  const dropped = await page.evaluate(look(1));
+  const after = await page.evaluate(bridge);
+  expect(dropped.value === '' && dropped.label === 'Dictate' && !dropped.readOnly && after.cancelled === 1 && after.finished === 1, `Escape: ${JSON.stringify({ dropped, after })}`);
+
+  // A start the backend refuses is said under the field; nothing records.
+  await page.evaluate(`window.__bridge.dictation.refuse = 'Deepgram is not connected'`);
+  await press(page, 1);
+  await until('the refusal', () => page.evaluate(`${look(1)}.error`));
+  const refused = await page.evaluate(look(1));
+  expect(refused.status === 'Deepgram is not connected' && refused.label === 'Dictate' && !refused.disabled && !refused.readOnly, `refused: ${JSON.stringify(refused)}`);
+  let errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // A clip service: nothing until Stop, then the whole text.
+  page = await openCard('clip');
+  await press(page, 1);
+  await until('the clip recording', () => page.evaluate(`${look(1)}.label === 'Stop'`));
+  await until('audio', () => page.evaluate(`${bridge}.pieces.length >= 3`));
+  const clip = await page.evaluate(look(1));
+  expect(clip.status === 'Listening… Your words appear when you stop.' && clip.value === '', `a clip while recording: ${JSON.stringify(clip)}`);
+  await press(page, 1);
+  await until('the clip text', () => page.evaluate(`${look(1)}.value === 'The slope settles at two.'`));
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // No service chosen: no button anywhere. Settings chooses one.
+  page = await openCard('off');
+  expect(await page.evaluate(`[...document.querySelectorAll('.dictate')].length > 0 && [...document.querySelectorAll('.dictate')].every((b) => b.getClientRects().length === 0)`),
+    'a Dictate bar shows with no service chosen');
+  await page.evaluate(click('open-settings'));
+  await until('settings', () => page.evaluate(`document.getElementById('settings').open`));
+  await page.evaluate(click('tab-btn-learning'));
+  const form = `(() => { const $ = (id) => document.getElementById(id); const shown = (id) => !$(id).hidden && $(id).getClientRects().length > 0;
+    return { options: [...$('dictation-provider').options].map((o) => o.textContent), value: $('dictation-provider').value, hint: $('dictation-hint').textContent,
+      model: shown('dictation-model-field'), placeholder: $('dictation-model').placeholder, language: shown('dictation-language-field'),
+      save: $('dictation-save').disabled, status: $('dictation-status').textContent }; })()`;
+  const off = await page.evaluate(form);
+  expect(JSON.stringify(off.options) === JSON.stringify(['Off', 'Deepgram', 'Groq']) && off.value === '' && !off.model && !off.language && off.save,
+    `Settings with dictation off (only connected services are offered): ${JSON.stringify(off)}`);
+  await page.evaluate(`(() => { const s = document.getElementById('dictation-provider'); s.value = 'groq'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const picked = await page.evaluate(form);
+  expect(picked.hint === 'Your words appear when you stop.' && picked.model && picked.placeholder === 'whisper-large-v3-turbo' && picked.language && !picked.save, `Groq picked: ${JSON.stringify(picked)}`);
+  await page.evaluate(`(() => { const l = document.getElementById('dictation-language'); l.value = ' fi '; l.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  await page.shot('dictation-settings');
+  await page.evaluate(click('dictation-save'));
+  await until('the choice saved', () => page.evaluate(`${argsOf('set_dictation')}.length === 1`));
+  const saved = (await page.evaluate(argsOf('set_dictation')))[0];
+  expect(JSON.stringify(saved) === JSON.stringify({ choice: { provider: 'groq', model: null, language: 'fi' } }), `set_dictation: ${JSON.stringify(saved)}`);
+  await until('the saved state', () => page.evaluate(`document.getElementById('dictation-save').disabled && document.getElementById('dictation-status').textContent.startsWith('Saved.')`));
+  await page.evaluate(`document.getElementById('settings').close()`);
+  expect((await page.evaluate(look(0))).shown, 'the Dictate button did not appear once a service was chosen');
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('dictation: a Dictate bar under each field only with a service chosen; a real recording reaches the backend as 6400-byte pieces of 16 kHz PCM; live text lands at the caret and the finished text replaces it; a clip service fills in at Stop; Escape restores the field; a refused start is said under it; Settings → Learning → Dictation offers the connected services and saves the choice');
+}
+
+const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(cases);
 try {
   for (const name of wanted) {

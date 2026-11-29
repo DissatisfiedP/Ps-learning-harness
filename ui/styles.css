@@ -241,6 +241,16 @@ h1, h2, h3 { margin: 0; }
 .input::placeholder { color: var(--ink-3); opacity: 1; }
 textarea.input.resizable { resize: vertical; }
 .field { margin-block-start: var(--s4); }
+/* Dictation (ui-design §7.2.20): the bar under a field the learner writes in,
+   present only while a dictation service is chosen in Settings. */
+.dictate { display: none; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s3); margin-block-start: var(--s1); }
+[data-dictation] .dictate { display: flex; }
+.dictate-button { gap: 6px; padding-inline: 0; font-size: var(--fs-small); }
+.dictate-status { font: 400 var(--fs-small)/1.45 var(--font-ui); color: var(--ink-2); }
+.dictate-status:empty { display: none; }
+.dictate-status.error { color: var(--danger); }
+/* The field while it is being dictated into: not typed in, not greyed out. */
+textarea.input.dictating { border-color: var(--ink-3); }
 /* A check waiting for the learner to finish the explanation: only its kicker
    and the bar that opens it. */
 .exercise.collapsed > :not(.kicker):not(.ex-reveal) { display: none; }

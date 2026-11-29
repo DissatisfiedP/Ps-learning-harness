@@ -11,6 +11,7 @@
 
 import { available, call, channel, message } from './api.js';
 import { initComposer } from './composer.js';
+import { dictate, dictationConfigured, dictationEvent } from './dictation.js';
 import { initScratchpad, detach as padDetach, refresh as padRefresh } from './scratchpad.js';
 import { blockPageZoom } from './zoomguard.js';
 import { artifactsEl } from './content.js';
@@ -325,6 +326,7 @@ function modelReady() {
 
 function applyConfig(config) {
   state.config = config;
+  dictationConfigured(config.settings);
   els.notice.hidden = modelReady();
   refreshVision();
 }
@@ -783,6 +785,10 @@ function onRuntimeEvent(ev) {
   }
   if (ev.kind === 'repoChanged') {
     onRepoChanged();
+    return;
+  }
+  if (ev.kind === 'dictation') {
+    dictationEvent(ev);
     return;
   }
   if (ev.kind === 'turnStart') {
@@ -2399,6 +2405,9 @@ function wire() {
   formatChooser(els.mapFormat);
   formatChooser(els.reviewCueFormat);
   initSettings({ changed: applyConfig, pluginsChanged: onPluginsChanged });
+  // The fields that are in the page from the start; the rest get their
+  // Dictate button where they are built.
+  for (const field of [$('#prompt'), els.commentInput, els.deskReadingInput]) dictate(field);
   initSync({ openSettings });
   // Going to the background is the last moment to plan a phone's reminders
   // from what is true now (sync.js syncs at the same moment).
