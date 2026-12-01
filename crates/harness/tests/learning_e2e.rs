@@ -1734,7 +1734,6 @@ async fn a_question_is_final_copy_and_agrees_with_its_check_script() {
 
     let question = |call: &'static str, answer: &str, prints: Option<&str>| {
         let mut args = json!({ "role": "check", "level": "use", "nodeId": NODE, "format": "free",
-            "working": "12 × 1/4... wait, 1 kΩ of 4 kΩ: 3 V.",
             "prompt": "With 12 V across 3 kΩ and 1 kΩ, what is across the 1 kΩ?",
             "answer": answer });
         if let Some(value) = prints {
@@ -1754,7 +1753,7 @@ async fn a_question_is_final_copy_and_agrees_with_its_check_script() {
         refused[0].1
             && refused[0].0.contains("not final copy")
             && refused[0].0.contains("`answer` holds a false start")
-            && refused[0].0.contains("in `working`"),
+            && refused[0].0.contains("Work it out before the call"),
         "{refused:?}"
     );
     let pending = h.session_state(&id).unwrap().pending_call.unwrap().call_id;

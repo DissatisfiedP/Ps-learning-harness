@@ -46,10 +46,9 @@ fn question_ask(roles: &[&str], teach: bool) -> ToolSpec {
     let mut props = json!({
         "role": { "type": "string", "enum": roles },
         "format": { "type": "string", "enum": ["free", "choice"] },
-        "working": { "type": "string", "description": "Your scratch space, written before `prompt`. Never shown to the learner, never graded. Settle the whole question here first: choose the case and its numbers, solve it completely, and check the result by a second route when there is one. If the numbers come out badly, change the case here. Only this field may hold a false start or a correction." },
-        "prompt": { "type": "string", "description": "The question alone, as final copy: one case stated once, the data it needs, then the single thing asked. The learner reads this exactly as written, so settle the case and solve it in `working` before you write this; never a false start or a correction (the app refuses one). Feedback on the last answer and any teaching go in your message text before this call, never here." },
+        "prompt": { "type": "string", "description": "The question alone, as final copy: one case stated once, the data it needs, then the single thing asked. The learner reads this exactly as written, so never a false start or a correction (the app refuses one). Feedback on the last answer and any teaching go in your message text before this call, never here." },
         "options": strings(),
-        "answer": { "type": "string", "description": "Your committed answer, stated once, as settled in `working`; for choice format, the exact text of the correct option." },
+        "answer": { "type": "string", "description": "Your committed answer, stated once; for choice format, the exact text of the correct option." },
         "check": { "type": "object", "description": "For an answer you computed: a short Python script (SymPy is loaded) that prints that answer on its last line, written as `answer` is written (same number, same unit). The app runs it before the learner sees the question and refuses the call when the printed value and `answer` disagree. Leave it out when nothing is computed.", "properties": {
             "language": { "type": "string", "enum": ["python"] },
             "code": { "type": "string" }
@@ -74,13 +73,13 @@ fn question_ask(roles: &[&str], teach: bool) -> ToolSpec {
     // require one there: the description says when it is required and
     // `gate_question` refuses a check without it.
     let required: &[&str] = if teach {
-        &["role", "nodeId", "format", "working", "prompt", "answer"]
+        &["role", "nodeId", "format", "prompt", "answer"]
     } else {
-        &["role", "level", "format", "working", "prompt", "answer"]
+        &["role", "level", "format", "prompt", "answer"]
     };
     tool(
         "question_ask",
-        "Ask one graded question. Ends your turn; the learner's answer, thinking and confidence come back as the result, with `questionId` for verdict_record.",
+        "Ask one graded question. Only call this once you know exactly what you will write in every field: the case, its numbers, the answer. Ends your turn; the learner's answer, thinking and confidence come back as the result, with `questionId` for verdict_record.",
         props,
         required,
     )
@@ -1759,15 +1758,14 @@ mod tests {
     #[test]
     fn question_fields_reach_the_model_in_authoring_order() {
         // Models emit tool arguments in schema order (LearnHarness's ruling
-        // for `explanation` before `correctAnswer`). `working` must lead, so
-        // the arithmetic happens before the key is written. `json!` keeps
-        // insertion order only because serde_json has `preserve_order`; with
-        // sorted keys the wire read `answer` first and `working` last.
+        // for `explanation` before `correctAnswer`). The learner-facing text
+        // comes before the key. `json!` keeps insertion order only because
+        // serde_json has `preserve_order`; with sorted keys the wire read
+        // `answer` first.
         for teach in [true, false] {
             let tool = question_ask(&["predict", "check"], teach);
             let wire = serde_json::to_string(&tool.input_schema).unwrap();
             let at = |key: &str| wire.find(&format!("\"{key}\":")).unwrap();
-            assert!(at("working") < at("prompt"), "teach={teach}: {wire}");
             assert!(at("prompt") < at("options"), "teach={teach}");
             assert!(at("options") < at("answer"), "teach={teach}");
             assert!(at("answer") < at("explanation"), "teach={teach}");

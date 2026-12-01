@@ -1039,7 +1039,7 @@ impl Harness {
                 if message.is_empty() {
                     return Ok(refuse(name, "`message` is empty"));
                 }
-                if let Some(why) = final_copy_refusal(&ops, call, "") {
+                if let Some(why) = final_copy_refusal(&ops, call) {
                     return Ok(refuse(name, why));
                 }
                 let mut m = sessions::new_message(Role::Assistant, message.to_owned());
@@ -2095,7 +2095,7 @@ impl Harness {
     ) -> Result<Exec, Error> {
         use crate::practice::answer::{check_answer, Check};
         let name = "question_ask";
-        if let Some(why) = final_copy_refusal(ops, call, " in `working`") {
+        if let Some(why) = final_copy_refusal(ops, call) {
             return Ok(refuse(name, why));
         }
         let mut problems = Vec::new();
@@ -3589,8 +3589,7 @@ fn gate_question(ops: &[Op], state: &SessionState, args: &Value) -> Exec {
 }
 
 /// The text of a call that the learner reads as written, or that an answer
-/// is graded against: what must be final copy (`finalcopy`). A question's
-/// `working` is its scratch space and is left out.
+/// is graded against: what must be final copy (`finalcopy`).
 fn final_copy_fields(tool: &str, args: &Value) -> Vec<(&'static str, String)> {
     let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
     let mut out: Vec<(&'static str, String)> = Vec::new();
@@ -3616,8 +3615,7 @@ fn final_copy_fields(tool: &str, args: &Value) -> Vec<(&'static str, String)> {
 /// Why `call` isn't final copy, or `None`. A call that repeats, unchanged,
 /// the text this check refused last time goes through: the words are then
 /// the author's choice (a quotation, say), and a refusal never loops.
-/// `scratch` names where the working belongs instead (" in `working`").
-fn final_copy_refusal(ops: &[Op], call: &ToolCall, scratch: &str) -> Option<String> {
+fn final_copy_refusal(ops: &[Op], call: &ToolCall) -> Option<String> {
     let fields = final_copy_fields(&call.name, &call.arguments);
     let (field, found) = fields
         .iter()
@@ -3638,7 +3636,7 @@ fn final_copy_refusal(ops: &[Op], call: &ToolCall, scratch: &str) -> Option<Stri
         return None;
     }
     Some(format!(
-        "{}: `{field}` holds a false start (\"{found}\"). What you write in a call can't be revised, and it is read exactly as written. Work it out first{scratch}, then make the call again with every field clean; nothing was shown. If those words belong in the text as they stand (a quotation), send the same call again unchanged and it goes through.",
+        "{}: `{field}` holds a false start (\"{found}\"). What you write in a call can't be revised, and it is read exactly as written. Work it out before the call, then make the call again with every field clean; nothing was shown. If those words belong in the text as they stand (a quotation), send the same call again unchanged and it goes through.",
         crate::finalcopy::REFUSAL
     ))
 }
@@ -4637,38 +4635,36 @@ mod tests {
         };
         let question = |answer: &str| {
             json!({"role":"check","level":"use","nodeId":"n1","format":"free",
-                "working":"About 2.4 V... compute: 9 × 0.5/2.5 = 1.8 V. Wait, check: yes.",
                 "prompt":"A 1 kΩ sensor is put across the lower 1 kΩ of a 2 kΩ / 1 kΩ divider on 9 V. What is the output?",
                 "answer": answer, "explanation":"The lower side becomes 0.5 kΩ."})
         };
 
-        // The scratch field may hold anything; a clean call passes.
+        // A clean call passes.
         let clean = question("1.8 V");
         let ops = vec![op("q1", "question_ask", clean.clone(), None)];
         assert_eq!(
-            final_copy_refusal(&ops, &call("q1", "question_ask", &clean), ""),
+            final_copy_refusal(&ops, &call("q1", "question_ask", &clean)),
             None
         );
 
         // A false start in the key is refused, naming the field and the words.
         let messy = question("About 2.4 V... compute: 1.8 V");
         let mut ops = vec![op("q1", "question_ask", messy.clone(), None)];
-        let why =
-            final_copy_refusal(&ops, &call("q1", "question_ask", &messy), " in `working`").unwrap();
+        let why = final_copy_refusal(&ops, &call("q1", "question_ask", &messy)).unwrap();
         assert!(why.starts_with(crate::finalcopy::REFUSAL), "{why}");
         assert!(why.contains("`answer`") && why.contains("compute"), "{why}");
-        assert!(why.contains("in `working`"), "{why}");
+        assert!(why.contains("Work it out before the call"), "{why}");
         ops.push(op("q1", "question_ask", Value::Null, Some((&why, true))));
 
         // Another false start right after is refused again …
         let other = question("2 V. Hmm, no: 1.8 V");
         ops.push(op("q2", "question_ask", other.clone(), None));
-        assert!(final_copy_refusal(&ops, &call("q2", "question_ask", &other), "").is_some());
+        assert!(final_copy_refusal(&ops, &call("q2", "question_ask", &other)).is_some());
         ops.pop();
         // … but the same text again is the author's choice and goes through.
         ops.push(op("q2", "question_ask", messy.clone(), None));
         assert_eq!(
-            final_copy_refusal(&ops, &call("q2", "question_ask", &messy), ""),
+            final_copy_refusal(&ops, &call("q2", "question_ask", &messy)),
             None
         );
         // Only straight after its own refusal: once answered for another
@@ -4680,19 +4676,19 @@ mod tests {
             Some(("question_ask refused: needs `level`", true)),
         ));
         ops.push(op("q3", "question_ask", messy.clone(), None));
-        assert!(final_copy_refusal(&ops, &call("q3", "question_ask", &messy), "").is_some());
+        assert!(final_copy_refusal(&ops, &call("q3", "question_ask", &messy)).is_some());
 
         // A message to the learner is held to the same rule, an option and a
         // view task too.
         let message =
             json!({"message":"The load must equal R2... let me state it exactly. Take R1 = 1 kΩ."});
         let ops = vec![op("m1", "message_send", message.clone(), None)];
-        let why = final_copy_refusal(&ops, &call("m1", "message_send", &message), "").unwrap();
+        let why = final_copy_refusal(&ops, &call("m1", "message_send", &message)).unwrap();
         assert!(why.contains("`message`"), "{why}");
         let mut choice = question("3 V");
         choice["options"] = json!(["3 V", "4.5 V. Wait, 4 V"]);
         let ops = vec![op("q9", "question_ask", choice.clone(), None)];
-        let why = final_copy_refusal(&ops, &call("q9", "question_ask", &choice), "").unwrap();
+        let why = final_copy_refusal(&ops, &call("q9", "question_ask", &choice)).unwrap();
         assert!(why.contains("`options`"), "{why}");
     }
 
