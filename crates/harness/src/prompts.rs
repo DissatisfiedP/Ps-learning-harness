@@ -734,7 +734,7 @@ mod tests {
         v
     }
 
-    /// The eight learning-system flags (`docs/learning-system.md` §1).
+    /// The nine learning-system flags (`docs/learning-system.md` §1).
     fn learning_flags() -> HashSet<String> {
         [
             "levels",
@@ -745,6 +745,7 @@ mod tests {
             "hunt_active",
             "field_guide",
             "calibration",
+            "predict_again",
         ]
         .iter()
         .map(|f| (*f).to_owned())
@@ -905,6 +906,7 @@ mod tests {
             "includes a calibration block",
             "Field guide block",
             "learner started as",
+            "ask again before you teach",
         ] {
             assert!(!teach.contains(marker), "learning flags off: {marker}");
         }
@@ -966,6 +968,7 @@ mod tests {
             "includes a calibration block",
             "Field guide block",
             "learner started as \"new to this\"",
+            "ask again before you teach",
         ] {
             assert!(teach.contains(marker), "teach lacks {marker}");
         }

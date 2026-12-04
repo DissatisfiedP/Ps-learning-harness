@@ -703,6 +703,13 @@ impl SessionState {
             .unwrap_or("measure")
     }
 
+    /// Whether a prediction that falls short is asked again before the step
+    /// is taught (§14): the learner chose depth `deep`. Every other plan,
+    /// `solid` (the default) included, keeps one prediction per step.
+    pub fn predict_again(&self) -> bool {
+        self.plan.as_ref().is_some_and(|p| p.depth == "deep")
+    }
+
     /// Whether the current section's hunt is live (§5): the planner marked it
     /// available and the learner switched it on. A skip switches it off in
     /// replay, so a skipped hunt is never active.

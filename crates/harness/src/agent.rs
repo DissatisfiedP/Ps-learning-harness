@@ -401,6 +401,11 @@ impl Harness {
         {
             flags.insert("known_section".to_owned());
         }
+        // Follow-up predictions are opt-in (§14): only a plan the learner
+        // set to `deep` gets them; the default depth keeps one attempt.
+        if state.predict_again() {
+            flags.insert("predict_again".to_owned());
+        }
         if !Composer::brief_venues(state.brief.as_ref()).is_empty() {
             flags.insert("field_guide".to_owned());
         }

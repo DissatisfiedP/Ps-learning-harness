@@ -129,6 +129,7 @@ Fragments wrapped in `{{#flag}} … {{/flag}}` are included only when the flag i
 | `field_guide` | discourse and venues in briefs, plus the close guide, are built | §6 |
 | `calibration` | the calibration summary is built | §7 |
 | `branch` | per compose (tutor and planner): the session teaches one track of a plan split into `tracks` (its state has `branch`). Adds the teach-phase "one branch" block (own track only, revision sections, the hand-off close) and the planner's "revise only this track" rule. The tracks guidance itself is unconditional | architecture §4.26 |
+| `predict_again` | per tutor compose: the plan's depth is `deep`. Adds the teach-phase "ask again before you teach" block: a prediction that falls short gets a follow-up prediction while the learner's reasoning moves. Every other plan (`pass`, `solid`, or no depth named) keeps one prediction per step | `docs/learning-system.md` §14 |
 
 The learning-system flags gate **behavior** (what the model is told to do). Turn each one on in the same change that builds its code and session-state fields. With all of them off, the prompts compose as they did before these features were written.
 

@@ -1,6 +1,6 @@
 # Learning system: target levels, starting point, plan controls, hunts, field guide, calibration
 
-Status: **built 2026-11-07.** Written 2026-11-06 as the design; the code now exists in `crates/harness` (records, ops, tools, gates), `crates/harness/prompts` (each feature behind a template flag, all on) and `ui/`. This document is still the source of truth for behaviour. §10 records the closing review and what remains open. §13 records the review against the research of 2026-11-24 and what it changed: how `analyze` and `design` are taught, the delayed re-check, the mode prompts, the first practice after teaching with phone reminders, and marked images.
+Status: **built 2026-11-07.** Written 2026-11-06 as the design; the code now exists in `crates/harness` (records, ops, tools, gates), `crates/harness/prompts` (each feature behind a template flag, all on) and `ui/`. This document is still the source of truth for behaviour. §10 records the closing review and what remains open. §13 records the review against the research of 2026-11-24 and what it changed: how `analyze` and `design` are taught, the delayed re-check, the mode prompts, the first practice after teaching with phone reminders, and marked images. §14 (2026-12-04) records follow-up predictions: at depth `deep`, a prediction that falls short is asked again before the step is taught.
 
 ## 0. Scope: learning system, not technical architecture
 
@@ -41,6 +41,7 @@ The prompts are live, so every prompt instruction that depends on unbuilt code s
 | `calibration` | §7 Calibration feedback | `shared/learner-signals.md`, `tutor/phases/teach.md` |
 | `known_section` | §4, per compose: set only when `plan_controls` is on and the current section has `assumedKnown: true` | `tutor/phases/teach.md` |
 | `hunt_active` | §5, per compose: set only when `hunts` is on and the current section's hunt is enabled and not skipped | `tutor/phases/teach.md` |
+| `predict_again` | §14, per compose: set only when the plan's depth is `deep` | `tutor/phases/teach.md` |
 
 Purpose `course` is introduced together with `levels`: the `goal_set` schema's `purpose` enum gains `"course"` in that change.
 
@@ -737,6 +738,9 @@ Review, 2026-11-24 (§13). Looked up through OpenAlex by DOI; abstracts read for
 - Bastani et al. 2025, generative AI without guardrails — https://doi.org/10.1073/pnas.2422633122
 - Kestin et al. 2025, AI tutoring versus active learning — https://doi.org/10.1038/s41598-025-97652-6
 
+§14, 2026-12-04. Looked up through OpenAlex by DOI; abstract read.
+- VanLehn 2011, human tutoring, intelligent tutoring systems and other tutoring systems compared — https://doi.org/10.1080/00461520.2011.611369
+
 ---
 
 ## 13. Review against the research (2026-11-24)
@@ -884,3 +888,43 @@ LearnHarness (`github.com/amosblomqvist/learnharness`) is the setup where this s
 
 So the sloppiness is not mostly bad prompt doctrine — the tests and the orders above remove the structural part. The `false_start` check stays as a narrow net for what order cannot fix: a model recomputing while it writes.
 
+---
+
+## 14. At depth `deep`, a prediction that falls short is asked again (2026-12-04)
+
+**Before.** A step got one prediction. Whatever the learner answered, the next turn resolved it and taught the step (`tutor/phases/teach.md`, the rhythm). A learner whose first attempt was half-way there was told the rest.
+
+**Now** (`teach.md`, "When a prediction falls short", behind the `predict_again` flag). The tutor says what holds in the attempt and where it breaks, without stating the step, and asks a narrower follow-up prediction. It repeats while each attempt moves, and teaches the step as soon as one of these holds:
+- the learner reached it (the tutor then states it exactly, in the section's words and notation);
+- two attempts in a row added nothing: the same answer, a guess, an "I don't know" with no reasoning;
+- the only follow-up left would hold the step in its own prompt;
+- the learner asks to be told.
+
+A "what comes next?" inside a procedure's worked example still gets one attempt.
+
+**Only at `deep`.** `SessionState::predict_again` is true when the plan's depth is `deep`, and the flag is set on each compose. Every other plan keeps one prediction per step: `pass`, which is what an exam or course goal usually is; `solid`, the depth a goal gets when none is named; and a plan that names no depth. Depth is the learner's own control (§4), so this follows principle 1: the learner says how far, and the method follows.
+
+**Why.**
+- The benefit of attempting before instruction does not need the attempt to succeed, but more attempts are not wasted: in Kapur (2014) the number of solutions students generated predicted what they learned. That finding is a correlation.
+- Discovery with feedback, scaffolding and elicited explanations beats other instruction (d = 0.30), while unassisted discovery loses to explicit instruction (d = −0.38) (Alfieri et al. 2011). So every round carries feedback on the attempt, and a bare "try again" is never the follow-up.
+- Why not at `pass`: the gain from problem solving before instruction is in conceptual understanding and transfer, and both orders reach high procedural knowledge (Kapur 2014). A `pass` plan aims at `use`, and exam mode spends the learner's time on coverage (`planner/exam.md`).
+- Why not at `solid`: the repetition itself has no direct support. Studies of attempting before instruction test one attempt. A review of tutoring experiments found step-based tutoring systems (d = 0.76) nearly as effective as human tutors (d = 0.79) (VanLehn 2011). The same review is reported to find no further gain from interaction finer than a step, which is what a follow-up prediction is; that was not checked here, and the abstract doesn't state it. So the rounds may cost time and add nothing. `solid` is the default depth, and a rule this uncertain should not be a default: only a learner who set the plan to `deep` gets it.
+
+**The stopping rule is a judgement.** No study cited here sets the number of rounds; how much help to withhold is open (§13.7, Koedinger & Aleven 2007). "Two attempts in a row that add nothing" is chosen because further rounds would then produce guesses **[inference]**. The third condition guards against a chain of leading questions that hands the step over piece by piece while the learner feels they derived it **[inference]**.
+
+**Not a gate.** Whether an attempt moved is a reading of the learner's reasoning, which code can't make, so this is a prompt rule. Prompt rules without a gate have been ignored before (§13.2, §13.6). What code does guarantee:
+- the rule is absent from the teach prompt of every plan whose depth is not `deep` (e2e `only_a_deep_plan_asks_a_prediction_again`);
+- a follow-up can't repeat a prompt the learner already answered (gate 9, §8);
+- a prediction counts nowhere (the gates, calibration, the learner model), so extra rounds can't distort them.
+
+**Not verified.** No real-model run. Composition and the depth rule are tested against the scripted provider only.
+
+| Alternative | For | Against |
+|---|---|---|
+| One prediction, then teach (before) | Fast; the attempt already gives the pretesting benefit | Tells a learner who was one question away |
+| Repeat until the learner derives it, with no stop | The idea always comes from the learner | A step out of reach turns into guessing; hints add up to the answer; no bound on time |
+| A fixed cap on follow-ups | Enforceable in code | Cuts off a learner who is still moving, and spends rounds on one who is not |
+| On at every depth | One behaviour | Costs turns where the plan targets routine `use` before a deadline |
+| On at `solid` and `deep` (built first, narrowed the same day) | Reaches every learner who did not ask to just pass | `solid` is the default, so an unproven rule that costs turns would be on for most plans |
+| Decide by purpose (off for exam and course goals) | Matches hunts (§5) | A learner preparing for an exam who chose `deep` has said they want it |
+| **Follow-ups while the reasoning moves, at depth `deep`** (chosen) | The learner reaches more steps themselves; bounded by progress; only where the learner asked for depth | A prompt rule only; "moved" is the tutor's judgement; tied to depth, so it can't be switched on its own |

@@ -1779,3 +1779,47 @@ async fn a_question_is_final_copy_and_agrees_with_its_check_script() {
     let shown = h.session_state(&id).unwrap().pending_call.unwrap().args;
     assert!(!shown["answer"].as_str().unwrap().contains("compute"));
 }
+
+// ---------------------------------------------------------------------------
+// Follow-up predictions (§14)
+// ---------------------------------------------------------------------------
+
+/// A prediction that falls short is asked again only when the learner chose
+/// depth `deep`: the teach prompt of a `pass` plan, of a `solid` one (the
+/// default) and of a plan that names no depth carries no such rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_deep_plan_asks_a_prediction_again() {
+    for (tag, depth, again) in [
+        ("again-pass", Some("pass"), false),
+        ("again-none", None, false),
+        ("again-solid", Some("solid"), false),
+        ("again-deep", Some("deep"), true),
+    ] {
+        let script = Arc::new(Script::default());
+        let release = Arc::new(Semaphore::new(0));
+        let base = serve(Arc::clone(&script), Arc::clone(&release)).await;
+        let (repo, config) = temp_dirs(tag);
+        let h = harness(&repo, &config, &base).await;
+
+        let mut plan = plan_with(json!({ "targetLevel": "use" }));
+        if let Some(depth) = depth {
+            plan["depth"] = json!(depth);
+        }
+        let id = session_awaiting_approval(
+            &h,
+            &script,
+            &release,
+            vec![Reply::Calls("", vec![("w1", "plan_write", plan)])],
+        )
+        .await;
+        script.push("tutor", check_question("q1", "use"));
+        approve_now(&h, &id).await;
+
+        let (system, _) = last_tutor(&script);
+        assert_eq!(
+            system.contains("ask again before you teach"),
+            again,
+            "depth {depth:?}"
+        );
+    }
+}
