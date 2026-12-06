@@ -372,6 +372,8 @@ venues: [{ name, url?, kind: "ask" | "discussion" | "reference",
 ```
 At session close the learner gets a **field guide**: the venues useful now, and those coming up with what unlocks them (e.g. "EEVblog forum: useful after op-amps").
 
+A video worth watching is listed as a `reference` venue whose name carries the minutes to watch and whose `url` starts there (§15).
+
 ### Why
 - It answers "where do I ask, and where do people in this field actually talk?", which a tutor alone can't (Lave & Wenger 1991). It also makes hunts possible (§5, condition 3).
 - **Asking and reading are different.** A calculus 1 learner can't follow mathematical discussion but *can* ask on Math StackExchange. So `ask` venues are useful at every level, while `discussion` venues unlock as the learner levels up.
@@ -928,3 +930,48 @@ A "what comes next?" inside a procedure's worked example still gets one attempt.
 | On at `solid` and `deep` (built first, narrowed the same day) | Reaches every learner who did not ask to just pass | `solid` is the default, so an unproven rule that costs turns would be on for most plans |
 | Decide by purpose (off for exam and course goals) | Matches hunts (§5) | A learner preparing for an exam who chose `deep` has said they want it |
 | **Follow-ups while the reasoning moves, at depth `deep`** (chosen) | The learner reaches more steps themselves; bounded by progress; only where the learner asked for depth | A prompt rule only; "moved" is the tutor's judgement; tied to depth, so it can't be switched on its own |
+
+## 15. YouTube: read, listed in the field guide, followed as a course (2026-12-06)
+
+**Before.** A YouTube link was fetched like any web page. The page's own text holds none of what is said in the video (the captions are loaded by script), so the researcher could name a video but not read it **[inference]**: the old path was not run against a video before it was replaced. Hunt cards could already send a learner to a `video` (§5), by name only.
+
+**Now.** One module, `crates/harness/src/youtube.rs`, and three uses of it.
+
+1. **A video link reads as what is said in it.** For a YouTube link, `page_fetch` (the researcher) and `live_search_fetch` (the tutor, when the `live-search` plugin is on) return the title, channel and length, which captions these are (written by a person, or generated automatically), the description, and the captions joined into half-minute blocks tagged by time (`[4:10] …`), the way a PDF comes back tagged `[p.N]`. A written track in the language spoken is preferred to the automatic one. The text is cut at about 40k characters like any page; the cut names the time and the link that continues from it (`&t=2590s`), and a link's own `t=` starts the transcript there. So the researcher can quote a video with its time, the tutor can read a video the learner pastes, and a hunt's debrief can compare what the learner reports with what the video says. A playlist link returns the playlist's videos in order with their lengths and links, so the order a recorded course teaches in can be read too.
+2. **The researcher lists videos in the field guide.** `video_search { query }` returns up to ten videos with link, channel, length, views and age. Where a strand is easier to see than to read, the scope brief lists up to four videos as `reference` venues (§6): the `name` carries the title, the channel and the minutes to watch ("Negative Feedback in Op-Amps (All About Circuits), 0:40–2:30"), the `url` starts there, and the `note` says what that part explains. No record changed. A video venue is shown at the close with its link, recorded on its topic by the graph builder, shown on the Map and named on a hunt card, as any venue is. At depth `pass` the guide lists only places to ask (§6), so it lists no video.
+3. **A playlist becomes a library.** Settings → Libraries takes a playlist link and imports it as a reference library (`docs/architecture.md` §4.27): one file per video holding what is said in it, and a course outline that lists the lectures in order. `shared/library.md` tells the planner to follow the lecture order, the tutor to teach in the lecturer's terms and notation and to name the lecture and time where a step is explained, and the coach to set problems on what the lectures cover.
+
+**Why.**
+- **Some things are better shown:** a demonstration, a technique done by hand, a derivation drawn step by step. The tutor writes text and figures; it can't show a soldering iron. The field guide already points outward (§6), and a video is one more place it points.
+- **Watching feels like learning more than it is learning.** A fluent lecturer raised how much viewers expected to remember without raising what they remembered (Carpenter et al. 2013). Students taught actively learned more and felt they had learned less (Deslauriers et al. 2019). Short tests between the parts of a recorded lecture reduced mind wandering and improved learning of it (Szpunar, Khan & Schacter 2013). So a lecture the learner watched is evidence of nothing, as a hunt is (§5): sections on a course's material close on the same checks and delayed re-checks as any other, and its ideas get the same spaced review. The video does the explaining; the app keeps the asking.
+- **A title is not evidence.** The researcher's rule for pages (fetch and read; a snippet supports nothing) applies to videos: it reads the transcript before it lists or cites one, and a video ranks as its maker does in the source order.
+
+**What the text is not.**
+- **Only the words.** What a video shows is not in its captions. A video that teaches through its picture reads as a thin text, and the researcher's `note` has to say when the value is in what it could not check. Reading a video never fetches or looks at a frame. For the picture there is a separate, optional tool: with a TwelveLabs key set, the researcher and the tutor can have a video watched by a video model (`docs/video.md`), which costs the learner money and minutes and is told to be used only when the picture is what the question needs.
+- **Automatic captions mishear.** They get names and technical terms wrong (in one run, "the Burke housing Criterion" for the Barkhausen criterion) and often lack punctuation. The text says which kind of captions it holds, and a quote from automatic captions has to say so.
+- **No captions, no content.** Such a video reads as its title and description, with a line saying nothing in it can be quoted. Speech is not transcribed.
+- **An undocumented interface.** There is no key and no sign-in: the requests are the ones YouTube's Android app and website send (`youtube.rs`, module comment). YouTube changes them without notice. The caption links its web page hands out already return an empty body without a browser-made token, and a playlist arrives in one of two shapes. When a request stops working the tool returns an error that says so; nothing else depends on it.
+- A playlist is read up to 300 videos, and libraries are imported on a desktop only (architecture §4.27).
+
+**Not built: a clip inside the lesson.** Predict, watch two minutes in the lesson, answer a check: this is the form the evidence above favours most, and it is absent. The window's content policy allows no outside frames (`frame-src` lists the plugin views only), and whether YouTube's player runs inside WebKitGTK, WKWebView and the Android WebView as this app loads them is untested. Until then a video is a link that opens in the browser at its time.
+
+| Alternative | For | Against |
+|---|---|---|
+| Leave videos as links the learner opens | Nothing to maintain | No agent can read, check or cite what a video says; the researcher recommends by title |
+| YouTube Data API with the learner's own key | Documented and stable for search and playlists | A Google Cloud key per learner; about 100 searches a day by default; it refuses to download the captions of a video the key's owner can't edit, so the one part that matters is not there (third-party reports found by search on 2026-12-06; Google's pages not read) |
+| Run `yt-dlp` | Maintained against YouTube's changes | A second program to install and keep current; none on a phone |
+| Download the audio and transcribe it with the dictation services (`docs/dictation.md`) | Works without captions; better text than automatic captions | Megabytes of audio and a transcription call per video; downloading streams is what YouTube guards with the browser-made token the caption links already need **[inference]** |
+| Play the video in the lesson | The learner never leaves; a check can follow a clip directly | See "Not built" |
+| **Read captions through YouTube's own interface, no key** (chosen) | Works with nothing set up, on every platform the app runs on; one small module | Undocumented, so it will need repair; words only |
+
+**Verified, and not.** Tests run against a local stand-in for YouTube (`youtube::fixtures`). Against YouTube itself, from the development machine on 2026-12-06: eight videos read through `page_fetch`, three with written captions and five with automatic ones; a link with `t=37m` started at 37:03; an unknown video returned "This video is unavailable"; one search returned ten videos; three playlists were listed, of 35 videos (the newer shape), 115 (the older shape, two pages) and 331 (cut at 300); and a playlist of seven lectures of about seventy minutes each was imported as a library in nine seconds (541 KB of text, a search over it returned time-tagged lines, and importing it again fetched nothing). Not verified: any of it with a real model. Whether a researcher reads a video before listing it, picks sensible minutes, or lists videos nobody needs is unknown, and so is whether a planner follows a course's lecture order. No playlist of several hundred videos was fetched whole, so whether YouTube refuses many requests in a row is unknown too. The playlist form was checked in headless Chromium against the mocked core only.
+
+### Acceptance criteria
+- A YouTube link given to `page_fetch` returns time-tagged text that says which kind of captions it holds; over the cap it names the link that continues; a video without captions says nothing in it can be quoted; an unavailable video returns YouTube's reason.
+- The researcher has `video_search`, and its prompt has it read a video before listing it as a `reference` venue with the minutes to watch.
+- A playlist link imports as a library with a course outline and one file per readable video; a video that can't be read is named with the reason; importing the link again fetches only what is new.
+
+### Sources
+Titles, authors and venues confirmed by search on 2026-12-06; what each is cited for rests on its abstract. Deslauriers et al. 2019 is in §12.
+- Szpunar, K. K., Khan, N. Y., & Schacter, D. L. (2013). Interpolated memory tests reduce mind wandering and improve learning of online lectures. *PNAS*, 110(16). https://doi.org/10.1073/pnas.1221764110
+- Carpenter, S. K., Wilford, M. M., Kornell, N., & Mullaney, K. M. (2013). Appearances can be deceiving: instructor fluency increases perceptions of learning without increasing actual learning. *Psychonomic Bulletin & Review*, 20(6). https://pubmed.ncbi.nlm.nih.gov/23645413

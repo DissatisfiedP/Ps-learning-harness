@@ -34,12 +34,17 @@ Around that loop:
   and find things out; the tutor debriefs what you bring back before teaching. Only you can
   turn one on.
 - **Field guide.** The forums and references where the field lives, and what you need to know
-  before each becomes useful.
+  before each becomes useful. Where something is easier to see than to read, it lists a video
+  with the minutes to watch.
+- **Video.** With your own TwelveLabs key, the tutor and the researcher can have a video
+  watched by a video model when what it shows matters and its captions don't say it. You set
+  the largest and longest video and how many a day.
 - **Calibration.** Once there is enough data: "When you picked *Fairly sure*, you were right 9
   of 15 times."
 - **Plugins, reference libraries, sync.** Plugins add tools, figures and interactive views to a
-  lesson. A folder of PDFs or Office files can be linked for the tutor to cite. Sessions sync
-  through a git remote or a WebDAV folder.
+  lesson. A folder of PDFs or Office files can be linked for the tutor to cite, and a YouTube
+  playlist can be imported as the text of what each lecture says. Sessions sync through a git
+  remote or a WebDAV folder.
 
 The phase rules (no teaching before an approved plan, no closing a section without a passed
 check) are enforced in code, not left to the prompt. `docs/learning-system.md` has the reasoning
@@ -99,6 +104,10 @@ need WebKitGTK 4.1 (~840 MB with its dependencies, from cache.nixos.org).
 - The `sandbox` labs need Podman or Docker; `code-runner` and `repl` need the language's
   toolchain on `PATH`.
 - Scanned pages have no text (no OCR); `.doc`, `.xls`, `.ppt` and iWork files are skipped.
+- A YouTube playlist is imported as captions only: what a video shows is not read, automatic
+  captions mishear terms, and a video without captions gives its description alone.
+- A video sent to be watched is downloaded from YouTube at 360p (or from a direct link to a
+  file), at most 200 MB and two hours, and stays in your TwelveLabs account afterwards.
 - Folders cannot be picked on mobile, so workspaces, reference libraries and image sets can
   only be imported on desktop.
 - The macOS build is not notarized: run
@@ -121,5 +130,10 @@ need WebKitGTK 4.1 (~840 MB with its dependencies, from cache.nixos.org).
 - An exam timer does not survive an app restart until the next action in that session.
 - The Map's confidence line and frontier list come from the newest session only, and a
   resource the graph builder attached to the wrong topic cannot be corrected in the UI.
+- YouTube videos, playlists and search are read through the requests YouTube's own apps send,
+  with no key. That interface is undocumented and can stop working without notice, and no
+  model has used it yet.
+- Video analysis has never called TwelveLabs: it is written from the service's documentation
+  and tested against local stand-ins.
 
 `docs/unimplemented.md` is the full list; `docs/architecture.md` is the design.

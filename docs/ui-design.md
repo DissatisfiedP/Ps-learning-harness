@@ -732,7 +732,7 @@ Rendering:
 - **`notice`:** a paragraph with `--s6` margin above and below. It starts with the small-caps label "Plan update", then the stripped notice text in `--fs-small` `--ink-2`. There is no tint, accent border or icon. Example: `PLAN UPDATE  Plan revised: added a power-rule section`.
 - **Compaction divider:** see §6.4.
 
-#### 7.2.8 Background jobs (research and plan)
+#### 7.2.8 Background jobs (research, video and plan)
 
 One line per `jobId`, updated in place (unchanged item model). `--font-ui`, `--fs-small`, `--ink-3`.
 No spinner and no colored dot.
@@ -744,6 +744,11 @@ No spinner and no colored dot.
 | research `done`, no brief yet | `Research — ⟨question⟩ · done` |
 | research `failed` | `Research failed — ⟨question⟩: ⟨error⟩` (error text in `--danger`) |
 | research `aborted` | `Research cancelled — ⟨question⟩` |
+| video `queued` / `running` | `Video — ⟨question⟩ · running` plus "Cancel" (`aria-label="Cancel video: ⟨question⟩"`) |
+| video `done` with notes | A `details`, closed by default. Summary: `Video notes — ⟨question⟩`. Body: the notes, rendered as a research brief is. |
+| video `done`, no notes yet | `Video — ⟨question⟩ · done` |
+| video `failed` | `Video failed — ⟨question⟩: ⟨error⟩` (error text in `--danger`) |
+| video `aborted` | `Video cancelled — ⟨question⟩` |
 | plan `queued` / `running` | `Planner — drafting` plus "Cancel" |
 | plan `done` | `Planner — plan ready` |
 | plan `failed` | `Planner — failed: ⟨error⟩` |
@@ -751,6 +756,7 @@ No spinner and no colored dot.
 
 - **Job updates never move focus, never scroll and are never announced**, with one exception: a planner failure is announced (§9.6).
 - A research job finishing while the learner reads produces only the in-place text change. The brief mainly feeds the tutor, and the learner can open it at will.
+- A video job (`kind: "video"`: TwelveLabs watching a video, §7.7.7) is drawn as a research job is; `⟨question⟩` is the one-line label the core gives the job. Its notes arrive as a user message tagged `video-notes` with the job's `jobId` and attach to the job's line, with `[video notes] ` stripped; notes whose job line is not in the flow get a line of their own, "Video notes". Code: `ui/timeline.js` (`JOB_RESULTS`), `cards.js::jobChip`.
 - A planner `turnEnd` with `error` (today a toast) becomes:
   - a notice line in the flow, `Planning failed: ⟨error⟩` (in `--danger`, `role="status"`);
   - the head label "Plan · failed";
@@ -1957,6 +1963,30 @@ change, with "Saving…" → "Saved." or the error beside it; a failed save puts
 
 **Dictation (shipped 2026-11-29).** Its own section under Learning, after the writing instructions: a help line ("Speak instead of typing. With a service chosen, a Dictate button sits under the fields you write in. What you say is sent to that service to be turned into text."), then **Service**, a select of "Off" and the connected providers that transcribe speech (`list_providers()[].speech`); the stored one stays listed as "⟨name⟩ (not connected)" if its key was removed. Under it one line says when the words arrive: "Your words appear while you speak." (a live service) or "Your words appear when you stop."; with nothing connected it names what to connect ("Connect one of these under Models → Providers first: …"). **Model** (shown for a service that takes one; the placeholder is its default, and the field is cleared when the service changes) and **Language you speak** (a code; empty lets the service decide) follow. Save is disabled until the form differs from what is stored and writes `set_dictation({ choice })`, `null` for Off; "Saved. Dictate is under the fields you write in.", "Dictation is off." or the error. Under Models → Providers, Deepgram and Groq carry the line "For dictation only: choose it under Learning → Dictation." and are left out of every role's provider list (`chat: false`); connecting one never picks a Tutor model.
 
+**Video (built 2026-12-06).** Its own section under Learning, after Dictation (`#video-section`): video understanding through TwelveLabs. The help line reads "The tutor and the researcher can have a video watched by TwelveLabs when what it shows matters and its captions don't say it. The video is downloaded to this device, uploaded to your TwelveLabs account and analysed there. It stays in that account until you delete it there." Two groups follow, each with its own `role="status"` line next to its controls (§7.5): the key (`#video-key-status`) and the rules (`#video-status`).
+
+- **Key.** The provider is the `list_providers()` entry with `video: true`. It is drawn with the Providers key parts (`keyRow`, `keyLink`, `removeButton` in `ui/settings.js`), and its state follows the entry's `source`:
+
+  | `source` | Shown |
+  |---|---|
+  | `null` | A password field "TwelveLabs API key" with "Save key", "Get a key ↗" (the entry's `keyUrl`, opened with `open_external`), and the line "No key yet: video analysis is off." |
+  | `"saved"` | "Connected. The key is saved on this device." and "Remove key" |
+  | `"env"` | "Connected. The key comes from ⟨envVar⟩." (`TWELVELABS_API_KEY`); no field and no button |
+
+  "Save key" (or Enter in the field) writes `save_api_key({ provider, key })`: "Saving…" → "⟨name⟩ connected." ("TwelveLabs connected."), or the error in `--danger`. With the field empty nothing is sent: "Paste a key first." and focus goes to the field. "Remove key" writes `remove_credential({ provider })`. The control that had focus is replaced by the change, so focus moves to "Remove key" after a save and to the field after a removal.
+- **Rules** (`get_settings().video`), shown and editable with or without a key. Three number fields, each with one help line:
+
+  | Field | Range | Help line |
+  |---|---|---|
+  | Largest video (MB), `maxMb` | 1–200 | "A larger video is not downloaded. TwelveLabs takes at most 200 MB in one upload." |
+  | Longest video (minutes), `maxMinutes` | 1–120 | "A longer video is refused before it is downloaded." |
+  | New videos a day, `perDay` | 1–50 | "Videos sent for analysis from this device in a day. Asking again about a video already uploaded doesn't count." |
+
+  Save is disabled until a field differs from what is stored. It writes `set_video_rules({ rules: { maxMb, maxMinutes, perDay } })`; the core keeps each rule in its range and returns what it stored, and the fields then show that: "Saved: largest video 200 MB, longest 60 min, 5 new a day.", or the error in `--danger`. A field left empty, or holding anything but a whole number, is not sent: "Enter a whole number in each field." and focus goes to that field. A reload of Settings never replaces rules the learner is still editing.
+- **Nowhere else.** The entry is left out of Models → Providers (its rows and the "⟨n⟩ connected" summary), of every role's provider list (`chat: false`) and of Dictation's services (`speech: null`); saving its key never picks a Tutor model. The section is hidden if the core lists no such provider.
+- A video being watched shows in the session as a job line (§7.2.8).
+- **Check:** `scripts/ui-check/run.sh video` (each key state, both status lines, the rules against a mock that clamps as the core does, the Providers list; and the job line of §7.2.8 from `timeline.js` and `cards.js` loaded in the app page: a video job in each state, its Cancel, its notes attaching by `jobId` as the closed disclosure, research and planner lines unchanged). **Not verified:** nothing has run against the core or TwelveLabs, and the job line is not checked inside a session: no fixture holds one with a background job.
+
 #### 7.7.8 Reference libraries (architecture §4.27)
 
 **Home "+".** On Home in Learn mode (no session yet) the composer's "+" opens a small menu
@@ -1974,12 +2004,32 @@ a workspace and never goes through "Attach folder…".
 
 **Settings → Libraries** (between Sync and Plugins). One row per library: name and id, topic and
 description, "N files: 20 question banks · 94 guides · …" with scans without text, "From <folder> on
-this device." or "Imported on another device: its text is here; refresh it where it was imported.",
-and what the last import skipped by reason. Actions: Edit (name, topic, description — agents read
-the description), Refresh (only on the importing device; progress and result in the section status),
-Remove (confirmation: its text leaves every device at the next sync and this device's copies are
-deleted; the folder is not touched). Below the list: "Skip files over (MB)" (default 50) and
-"Import folder…".
+this device.", "From the YouTube playlist <link> on this device." or "Imported on another device:
+its text is here; refresh it where it was imported.", and what the last import skipped by reason.
+Actions: Edit (name, topic, description — agents read the description), Refresh (only on the
+importing device; progress and result in the section status; for a playlist library it runs the
+playlist import again with that link, so new videos are fetched and removed ones leave), Remove
+(confirmation: its text leaves every device at the next sync and this device's copies are deleted;
+the folder is not touched; for a playlist library: this device's copies of the lectures are deleted
+and the playlist itself is not touched). Below the list: "Skip files over (MB)" (default 50) and
+"Import folder…", then the playlist form.
+
+**Import playlist** (`#library-playlist-form`, below "Import folder…"). A text field labelled
+"YouTube playlist link" (placeholder `https://www.youtube.com/playlist?list=…`; help line "Each
+video becomes a file of what is said in it, tagged by time. What a video shows is not read.") and
+one secondary button, "Import playlist". Enter in the field submits. It calls
+`library_import_playlist({ url, options, onProgress })`; everything it says goes to the section
+status (`#library-status`). States:
+- *Empty field:* "Paste a playlist link first." in the error colour; focus goes to the field.
+- *Running:* the button is disabled, and one import or refresh runs at a time in the section. The
+  status reads "Reading the playlist…", then "Fetching 3 of 35: <video title>" once per video, then
+  the folder import's lines ("Reading the folder…", "Extracting 2 of 36: <file>", "Finishing…").
+- *Done:* the field is cleared, the list is re-read, and the status reads "<name>: 35 videos
+  imported." When videos could not be read: "<name>: 33 of 35 videos imported. 2 not read: <title>
+  (<reason>); <title> (<reason>)." At most three are named; the rest are counted ("; and 4 more").
+  A playlist over the cap adds "The playlist is longer: only its first 300 videos are read."
+- *Failed* (not a playlist link, playlist private or gone, no video readable, on a phone):
+  "Couldn’t import the playlist: <reason>" in the error colour; the field keeps its text.
 
 ### 7.8 Focus mode (full screen, silenced notifications, break nudge)
 
@@ -2112,8 +2162,8 @@ Not added: Esc to stop a reply (too easy to trigger by accident; Stop is one Tab
 
 | Event | Visible effect | Announced? |
 |---|---|---|
-| Research job queued, running, done or aborted | Job line text changes in place | No |
-| Research failed | Job line shows the error | No (it is not blocking) |
+| Research or video job queued, running, done or aborted | Job line text changes in place | No |
+| Research or video job failed | Job line shows the error | No (it is not blocking) |
 | Planner running | Head label "Planning…", job line, desk note (when in the plan phase) | Head label has `role="status"` → once |
 | Plan ready for approval | Plan card at the end of the flow, desk note "Plan ready." | "Plan ready for review." |
 | Planner failed | Notice line, head label, desk note (§7.2.8) | "Planning failed." |
@@ -2235,7 +2285,7 @@ Nothing in this table scrolls, moves focus or animates.
    - **Ops:**
      - Only tutor tool ops are shown; planner and other tool ops stay hidden.
      - `args.answer` is never shown before the learner answers; `args.explanation` only after a verdict.
-     - A `research-brief` message is the job's done state.
+     - A `research-brief` message is the job's done state; a `video-notes` message is a video job's, the same way.
      - A `plan-notice` message renders as a notice with `[plan update] ` stripped.
      - Assistant messages with empty `content` are not rendered.
      - `job` ops update one line per `jobId`.

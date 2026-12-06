@@ -42,6 +42,16 @@ built, except the items below. What remains is mostly **proof**, not code.
   a test client and not yet seen in the app. The other seven services are proven against local servers that play
   their part, with no working key or sign-in tried. WKWebView, WebView2, Android WebView and the Nix package's
   WebKitGTK have not recorded. The Claude and ChatGPT subscription routes are undocumented.
+- **YouTube reading uses an undocumented interface and has never met a model** (`docs/learning-system.md` §15,
+  added 2026-12-06). Videos, playlists and search are read with the requests YouTube's own apps send, with no key;
+  YouTube changes them without notice, and the tests run against a local stand-in. Against YouTube itself: eight
+  videos, three playlists and one search, from one machine on one day. No model has used `video_search`, listed a
+  video in a field guide or planned from a playlist library, and no playlist of several hundred videos has been
+  fetched whole.
+- **Video analysis has never called its service** (`docs/video.md` §7, added 2026-12-06). The TwelveLabs requests
+  are written from its documentation and proven against local servers that play its part; no key was tried, so no
+  video has been uploaded or asked about. The download of a video from YouTube ran for real. No model has used
+  `video_watch`, so whether it is kept for questions the picture answers is unknown.
 
 ## 2. Designed, not built
 
@@ -53,6 +63,9 @@ built, except the items below. What remains is mostly **proof**, not code.
   not checked in; the IPA is unsigned, so installs depend on re-signing. On mobile `pick_folder` refuses
   (tauri-plugin-dialog picks folders on desktop only), so workspaces, folder plugins, reference libraries and image
   sets can't be imported from a phone.
+- **A video clip inside the lesson** (`docs/learning-system.md` §15): predict, watch, check. A video is a link that
+  opens in the browser at its time. The window's content policy allows no outside frames, and YouTube's player has
+  not been tried in any of the app's webviews.
 - **Typst artifact renderer** and a **plugin-builder agent**: rejected/optional, absent.
 
 ## 3. Half-built seams
