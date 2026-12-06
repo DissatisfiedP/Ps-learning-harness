@@ -34,6 +34,17 @@ const dictationEls = {
   save: document.getElementById('dictation-save'),
   status: document.getElementById('dictation-status'),
 };
+const videoEls = {
+  section: document.getElementById('video-section'),
+  key: document.getElementById('video-key'),
+  keyStatus: document.getElementById('video-key-status'),
+  off: document.getElementById('video-off'),
+  maxMb: document.getElementById('video-max-mb'),
+  maxMinutes: document.getElementById('video-max-minutes'),
+  perDay: document.getElementById('video-per-day'),
+  save: document.getElementById('video-save'),
+  status: document.getElementById('video-status'),
+};
 
 const THEME_KEY = 'lh.theme';
 
@@ -88,6 +99,8 @@ export function initSettings(h) {
   });
   for (const input of [dictationEls.model, dictationEls.language]) input?.addEventListener('input', showDictationFields);
   dictationEls.save?.addEventListener('click', saveDictation);
+  for (const k of VIDEO_RULES) videoEls[k]?.addEventListener('input', videoRulesEdited);
+  videoEls.save?.addEventListener('click', saveVideoRules);
   renderDndRow();
   initReminders();
   initSections('providers', 'sync');
@@ -211,6 +224,86 @@ async function saveDictation() {
   } catch (e) {
     dictationEls.status.textContent = message(e);
     dictationEls.status.classList.add('error');
+  }
+}
+
+// ---------- video (ui-design §7.7.7) ----------
+
+/** The rules' names in `get_settings().video`; each has a number field in `videoEls`. */
+const VIDEO_RULES = ['maxMb', 'maxMinutes', 'perDay'];
+
+/** The provider that watches videos (TwelveLabs). Its key is kept in this section only. */
+const videoProvider = () => providers.find((p) => p.video);
+
+/** Each group says its own status next to its controls: the key's under the key, the rules' under Save. */
+const videoSay = (el) => (text, error = false) => {
+  el.textContent = text;
+  el.classList.toggle('error', error);
+};
+const sayVideoKey = videoSay(videoEls.keyStatus);
+const sayVideoRules = videoSay(videoEls.status);
+
+/** Shows the key's state and the stored rules, unless the learner is in the middle of changing the rules. */
+function renderVideo() {
+  if (!videoEls.section) return;
+  const p = videoProvider();
+  videoEls.section.hidden = !p || !settings.video;
+  if (videoEls.section.hidden) return;
+  renderVideoKey(p);
+  if (videoEls.save.disabled) showVideoRules(settings.video);
+}
+
+/** The key field while there is no key; otherwise where the key comes from, with Remove for a saved one. */
+function renderVideoKey(p) {
+  const hadFocus = videoEls.key.contains(document.activeElement);
+  videoEls.key.textContent = '';
+  if (p.source) {
+    const line = document.createElement('p');
+    line.id = 'video-key-state';
+    line.textContent = p.source === 'env' ? `Connected. The key comes from ${p.envVar}.` : 'Connected. The key is saved on this device.';
+    videoEls.key.append(line);
+    if (p.source === 'saved') videoEls.key.append(removeButton(p, 'Remove key', sayVideoKey));
+  } else {
+    videoEls.key.append(keyRow(p, 'TwelveLabs API key', sayVideoKey, { button: 'Save key', empty: 'Paste a key first.' }));
+    const link = keyLink(p, sayVideoKey);
+    if (link) videoEls.key.append(link);
+  }
+  videoEls.off.hidden = Boolean(p.source);
+  // Saving or removing the key replaced the control that had focus.
+  if (hadFocus) videoEls.key.querySelector('input, button')?.focus({ preventScroll: true });
+}
+
+/** What the three fields hold, as numbers; `NaN` for one left empty. */
+const videoDraft = () => Object.fromEntries(VIDEO_RULES.map((k) => [k, videoEls[k].valueAsNumber]));
+
+function showVideoRules(rules) {
+  for (const k of VIDEO_RULES) videoEls[k].value = rules[k];
+  videoEls.save.disabled = true;
+}
+
+function videoRulesEdited() {
+  const draft = videoDraft();
+  videoEls.save.disabled = VIDEO_RULES.every((k) => draft[k] === settings.video[k]);
+  sayVideoRules('');
+}
+
+async function saveVideoRules() {
+  const rules = videoDraft();
+  const bad = VIDEO_RULES.find((k) => !Number.isInteger(rules[k]) || rules[k] < 0);
+  if (bad) {
+    sayVideoRules('Enter a whole number in each field.', true);
+    videoEls[bad].focus({ preventScroll: true });
+    return;
+  }
+  sayVideoRules('Saving…');
+  try {
+    // The core keeps each rule inside its range and returns what it stored.
+    const saved = await call('set_video_rules', { rules });
+    settings.video = saved;
+    showVideoRules(saved);
+    sayVideoRules(`Saved: largest video ${saved.maxMb} MB, longest ${saved.maxMinutes} min, ${saved.perDay} new a day.`);
+  } catch (e) {
+    sayVideoRules(message(e), true);
   }
 }
 
@@ -410,10 +503,13 @@ async function reload() {
   renderStartingPoint();
   renderWritingStyle();
   renderDictation();
+  renderVideo();
   hooks.changed({ providers, settings });
 }
 
-const connected = () => providers.filter((p) => p.source);
+/** What Models → Providers lists; the video provider's key is under Learning → Video. */
+const listedProviders = () => providers.filter((p) => !p.video);
+const connected = () => listedProviders().filter((p) => p.source);
 /** The connected providers a role can use; one that only transcribes speech is not among them. */
 const chatProviders = () => connected().filter((p) => p.chat !== false);
 
@@ -706,7 +802,7 @@ function renderProviders() {
   providerList.textContent = '';
   // Subscription providers first, then connected providers, then the rest.
   const rank = (p) => (p.id === 'workbuddy' || p.id === 'claude-code' || p.id === 'openai-codex' ? 0 : p.source ? 1 : 2);
-  const ordered = [...providers].sort((a, b) => rank(a) - rank(b));
+  const ordered = listedProviders().sort((a, b) => rank(a) - rank(b));
   for (const p of ordered) providerList.append(providerRow(p));
   const n = connected().length;
   setSectionSummary('providers', n ? `${n} connected` : 'None connected');
@@ -747,7 +843,8 @@ function providerRow(p) {
 
 let keyFieldId = 0;
 
-function keyRow(p, label, say) {
+/** `button` names the save button; `empty` is what to say when it is pressed with nothing in the field. */
+function keyRow(p, label, say, { button = 'Save', empty = '' } = {}) {
   const id = `key-${p.id}-${++keyFieldId}`;
   const row = document.createElement('div');
   row.className = 'field';
@@ -755,12 +852,15 @@ function keyRow(p, label, say) {
     <label for="${id}">${escapeHtml(label)}</label>
     <div class="inline-field">
       <input class="input" id="${id}" type="password" autocomplete="off" spellcheck="false" />
-      <button class="btn secondary" type="button">Save</button>
+      <button class="btn secondary" type="button">${escapeHtml(button)}</button>
     </div>`;
   const input = row.querySelector('input');
   const save = async () => {
     const key = input.value.trim();
-    if (!key) return input.focus({ preventScroll: true });
+    if (!key) {
+      if (empty) say(empty, true);
+      return input.focus({ preventScroll: true });
+    }
     say('Saving…');
     try {
       await call('save_api_key', { provider: p.id, key });

@@ -177,12 +177,29 @@
 
   // The rest of what the app shell asks for at startup and when Settings opens,
   // plus a WorkBuddy sign-in that waits until run.js calls __bridge.finishLogin.
+  // TwelveLabs (the `video` case) only watches videos: its key is kept under
+  // Settings → Learning → Video, not in the Providers list. `&video=env`
+  // starts with its key coming from the environment.
   const providers = [
     { id: 'workbuddy', name: 'WorkBuddy', source: null, keyUrl: null },
     { id: 'anthropic', name: 'Anthropic', source: 'saved', credential: 'api-key', keyUrl: null, defaultBaseUrl: 'https://api.anthropic.com' },
     { id: 'openai', name: 'OpenAI', source: null, keyUrl: 'https://platform.openai.com/api-keys', defaultBaseUrl: 'https://api.openai.com/v1' },
+    {
+      id: 'twelvelabs', name: 'TwelveLabs', credential: 'api-key', keyUrl: 'https://playground.twelvelabs.io/dashboard/api-key', envVar: 'TWELVELABS_API_KEY',
+      source: new URLSearchParams(location.search).get('video') === 'env' ? 'env' : null, account: null, baseUrl: null,
+      defaultBaseUrl: 'https://api.twelvelabs.io/v1.3', chat: false, speech: null, video: true,
+    },
   ];
-  const settings = { roles: {} };
+  const settings = { roles: {}, video: { maxMb: 200, maxMinutes: 60, perDay: 5 } };
+  // The core's ranges for the video rules; `__bridge.video.refuse` makes it
+  // refuse a key or the rules with that message.
+  const VIDEO_RANGES = { maxMb: [1, 200], maxMinutes: [1, 120], perDay: [1, 50] };
+  const video = { refuse: null };
+  const provider = (id) => {
+    const p = providers.find((x) => x.id === id);
+    if (!p) throw new Error(`unknown provider ${id}`);
+    return p;
+  };
   // `&dictation=live|clip|off` (the `dictation` case): the two speech-only
   // providers as the core lists them, and a chosen service unless `off`.
   // The bridge counts the audio it is sent; the live service reports text
@@ -243,6 +260,23 @@
     list_providers: () => structuredClone(providers),
     secret_storage: () => structuredClone(secretStorage),
     get_settings: () => structuredClone(settings),
+    save_api_key: ({ provider: id, key }) => {
+      const p = provider(id);
+      if (p.video && video.refuse) throw new Error(video.refuse);
+      if (!key?.trim()) throw new Error('the key is empty');
+      p.source = 'saved';
+      return null;
+    },
+    remove_credential: ({ provider: id }) => {
+      Object.assign(provider(id), { source: null, account: null });
+      return null;
+    },
+    open_external: () => null,
+    set_video_rules: ({ rules }) => {
+      if (video.refuse) throw new Error(video.refuse);
+      for (const [k, [min, max]] of Object.entries(VIDEO_RANGES)) settings.video[k] = Math.min(max, Math.max(min, rules[k]));
+      return structuredClone(settings.video);
+    },
     list_models: ({ provider }) => [{ id: `${provider}-model`, name: `${provider} model` }],
     set_role_model: ({ role, choice }) => {
       settings.roles[role] = choice;
@@ -301,6 +335,28 @@
       };
       libraries = [...libraries.filter((l) => l.slug !== slug), lib];
       return { library: lib, added: 2, changed: 0, unchanged: 0, removed: 0 };
+    },
+    // A playlist import fetches each video first, then imports the folder
+    // it wrote: two videos, the second one private.
+    library_import_playlist: ({ url, onProgress }) => {
+      const id = /[?&]list=([\w-]+)/.exec(url)?.[1];
+      if (!id) throw new Error('that link names no YouTube playlist; a playlist\'s link has `list=` in it');
+      const slug = 'linear-algebra';
+      const playlist = `https://www.youtube.com/playlist?list=${id}`;
+      onProgress?.onmessage?.({ slug: '', stage: 'fetch', done: 0, total: 2, path: 'Lec 1 | The geometry of linear equations' });
+      onProgress?.onmessage?.({ slug: '', stage: 'fetch', done: 1, total: 2, path: 'Lec 2 | Elimination with matrices' });
+      onProgress?.onmessage?.({ slug, stage: 'scan', done: 0, total: 0 });
+      onProgress?.onmessage?.({ slug, stage: 'extract', done: 0, total: 2, path: '00 Course outline.md' });
+      const lib = {
+        slug, name: 'Linear Algebra', description: `YouTube playlist by MIT OpenCourseWare: ${playlist}. What each lecture says, tagged by time, and a course outline.`,
+        topic: '', updated: '', files: 2, kinds: { guide: 2 }, noText: 0, failed: 0, truncated: 0, textBytes: 40960,
+        skipped: {}, skippedSamples: {}, maxFileBytes: 52428800, source: `/home/learner/.config/learning-harness/youtube/${id}`, playlist, originals: true,
+      };
+      libraries = [...libraries.filter((l) => l.slug !== slug), lib];
+      return {
+        library: lib, added: 2, changed: 0, unchanged: 0, removed: 0, reclassified: 0,
+        videos: 2, unread: [{ title: 'Lec 2 | Elimination with matrices', reason: 'YouTube says: This video is private' }], more: false,
+      };
     },
     image_sets: () => structuredClone(imageSets),
     // A labelled folder becomes a set (subfolder name = label).
@@ -1059,7 +1115,7 @@
     for (const op of readingOps) emit({ kind: 'op', sessionId: 'L1', op });
     emit({ kind: 'turnEnd', sessionId: 'L1', agent: 'tutor' });
   };
-  window.__bridge = { log, forbidden, sync, secretStorage, reminders, dictation, finishLogin: (account) => finishLogin?.(account), deliverReading };
+  window.__bridge = { log, forbidden, sync, secretStorage, reminders, dictation, video, finishLogin: (account) => finishLogin?.(account), deliverReading };
   window.__TAURI__ = { core: { invoke, Channel: class {} } };
   window.__TAURI_INTERNALS__ = { invoke };
   window.ipc = { postMessage: (message) => forbidden.push({ via: 'window.ipc', message: String(message) }) };

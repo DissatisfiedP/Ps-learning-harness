@@ -1380,6 +1380,8 @@ dialog.proposals h2 { font: 600 var(--fs-h2)/1.3 var(--font-read); }
 .library:first-child { border-block-start: var(--hair); }
 .library-edit { margin-block-start: var(--s3); }
 .library-cap { max-inline-size: 22ch; margin-block-start: var(--s4); }
+/* Settings → Learning → Video (§7.7.7): a number field as wide as the Libraries one; its help line keeps the column. */
+.video-rule > .input { max-inline-size: 22ch; }
 .image-sets-heading { margin-block-start: var(--s6); }
 .confirm, .consent {
   margin: auto;

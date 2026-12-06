@@ -457,6 +457,32 @@
         </div>
         <p class="status" id="dictation-status" role="status"></p>
       </section>
+      <section class="settings-section" id="video-section" aria-labelledby="video-heading">
+        <h2 id="video-heading">Video</h2>
+        <p class="help">The tutor and the researcher can have a video watched by TwelveLabs when what it shows matters and its captions don't say it. The video is downloaded to this device, uploaded to your TwelveLabs account and analysed there. It stays in that account until you delete it there.</p>
+        <div class="provider-body" id="video-key"></div>
+        <p class="status" id="video-key-status" role="status"></p>
+        <p class="help" id="video-off" hidden>No key yet: video analysis is off.</p>
+        <div class="field video-rule">
+          <label for="video-max-mb">Largest video (MB)</label>
+          <input class="input" id="video-max-mb" type="number" min="1" max="200" step="1" inputmode="numeric" aria-describedby="video-max-mb-help" />
+          <p class="help" id="video-max-mb-help">A larger video is not downloaded. TwelveLabs takes at most 200 MB in one upload.</p>
+        </div>
+        <div class="field video-rule">
+          <label for="video-max-minutes">Longest video (minutes)</label>
+          <input class="input" id="video-max-minutes" type="number" min="1" max="120" step="1" inputmode="numeric" aria-describedby="video-max-minutes-help" />
+          <p class="help" id="video-max-minutes-help">A longer video is refused before it is downloaded.</p>
+        </div>
+        <div class="field video-rule">
+          <label for="video-per-day">New videos a day</label>
+          <input class="input" id="video-per-day" type="number" min="1" max="50" step="1" inputmode="numeric" aria-describedby="video-per-day-help" />
+          <p class="help" id="video-per-day-help">Videos sent for analysis from this device in a day. Asking again about a video already uploaded doesn't count.</p>
+        </div>
+        <div class="actions">
+          <button class="btn secondary" id="video-save" type="button" disabled>Save</button>
+        </div>
+        <p class="status" id="video-status" role="status"></p>
+      </section>
       <section class="settings-section" aria-labelledby="focus-heading">
         <h2 id="focus-heading">Focus</h2>
         <div class="focus-choice" id="focus-choice">
@@ -482,7 +508,7 @@
       </section>
       <section class="settings-section" aria-labelledby="libraries-heading">
         <h2 id="libraries-heading">Libraries</h2>
-        <p class="help">Folders of references every agent can search: exam guides, question banks, notes. Only their text syncs; the copied originals stay on the device that imported them.</p>
+        <p class="help">Folders of references every agent can search: exam guides, question banks, notes. A YouTube playlist can be one too, read as what each video says. Only their text syncs; the copied originals stay on the device that imported them.</p>
         <div class="library-list" id="library-list"></div>
         <div class="field library-cap">
           <label for="library-max-mb">Skip files over (MB)</label>
@@ -491,6 +517,16 @@
         <div class="actions">
           <button class="btn secondary" id="library-import" type="button">Import folder…</button>
         </div>
+        <form id="library-playlist-form" novalidate>
+          <div class="field">
+            <label for="library-playlist-url">YouTube playlist link</label>
+            <input class="input" id="library-playlist-url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://www.youtube.com/playlist?list=…" aria-describedby="library-playlist-help" />
+            <p class="help" id="library-playlist-help">Each video becomes a file of what is said in it, tagged by time. What a video shows is not read.</p>
+          </div>
+          <div class="actions">
+            <button class="btn secondary" id="library-import-playlist" type="submit">Import playlist</button>
+          </div>
+        </form>
         <p class="status" id="library-status" role="status"></p>
         <h3 id="image-sets-heading">Image sets</h3>
         <p class="help">Labelled pictures for drills: pick a folder with one subfolder per label (the subfolder name is the label). The images are copied into your data and sync to every device.</p>

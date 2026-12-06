@@ -52,6 +52,16 @@
 //              giving a recording up, a refused start said under the field;
 //              with no service chosen no button anywhere, and Settings →
 //              Learning → Dictation choosing one.
+//   video      Settings → Learning → Video: the key field with "No key yet",
+//              an empty and a refused save said in the status line, a saved
+//              key (connected line, Remove key) and its removal, a key from
+//              the environment, the three rules (Save enabled by a change,
+//              out-of-range values shown as the core stored them, an empty
+//              field refused), TwelveLabs absent from Providers and the
+//              Dictation services; and, from timeline.js and cards.js in the
+//              page, a video job's line in each state, its Cancel, its notes
+//              attaching as the closed disclosure, research and planner
+//              lines unchanged.
 //
 // Exit code 0 when every check passes. Usage: run.js [ipc|placement|sync|library]...
 
@@ -511,7 +521,7 @@ async function sync() {
   expect(JSON.stringify(tabs.names) === JSON.stringify(['Models', 'Learning', 'Plugins', 'Sync', 'Pen', 'Appearance'])
     && JSON.stringify(tabs.selected) === '["models"]' && JSON.stringify(tabs.shown) === '["tab-models"]'
     && JSON.stringify(tabs.panels) === JSON.stringify([
-      ['tab-models', 'Model roles', 'Providers'], ['tab-sync', 'Sync'], ['tab-learning', 'Learning', 'Dictation', 'Focus', 'Reminders', 'Libraries'],
+      ['tab-models', 'Model roles', 'Providers'], ['tab-sync', 'Sync'], ['tab-learning', 'Learning', 'Dictation', 'Video', 'Focus', 'Reminders', 'Libraries'],
       ['tab-plugins', 'Plugins', 'Registries'], ['tab-pen', 'Pen', 'Pen buttons', 'Try your pen'], ['tab-appearance', 'Appearance']]),
     `Settings tabs: ${JSON.stringify(tabs)}`);
   const others = await page.evaluate(`({ providers: document.querySelectorAll('#provider-list .provider').length, plugins: document.querySelectorAll('#plugin-list .plugin').length, roles: document.getElementById('model-form').textContent.trim() })`);
@@ -890,6 +900,30 @@ async function library() {
   expect(/1 guide · 1 question bank/.test(row) && /From \/home\/learner\/huawei-ict on this device/.test(row) && /Refresh/.test(row), `library row: ${row}`);
   await page.evaluate(`document.querySelector('#library-list .library').scrollIntoView({ block: 'center' })`);
   await page.shot('library-settings');
+  // Settings → Libraries (on the Learning tab) → Import playlist: nothing
+  // pasted, a link that names no playlist, then a playlist of two videos
+  // whose second can't be read.
+  await page.evaluate(click('tab-btn-learning'));
+  const PLAYLIST = `({ rows: [...document.querySelectorAll('#library-list .library')].map((r) => r.textContent), status: document.getElementById('library-status').textContent, field: document.getElementById('library-playlist-url').value, disabled: document.getElementById('library-import-playlist').disabled })`;
+  const submitPlaylist = (url) => `(() => { document.getElementById('library-playlist-url').value = ${JSON.stringify(url)}; document.getElementById('library-playlist-form').requestSubmit(); })()`;
+  await page.evaluate(submitPlaylist(''));
+  let playlist = await page.evaluate(PLAYLIST);
+  expect(playlist.status === 'Paste a playlist link first.' && playlist.rows.length === 1, `empty playlist field: ${JSON.stringify(playlist)}`);
+  await page.evaluate(submitPlaylist('https://www.youtube.com/watch?v=ZK3O402wf1c'));
+  await until('the refused link', () => page.evaluate(`/^Couldn’t import the playlist/.test(document.getElementById('library-status').textContent)`));
+  playlist = await page.evaluate(PLAYLIST);
+  expect(/names no YouTube playlist/.test(playlist.status) && playlist.field === 'https://www.youtube.com/watch?v=ZK3O402wf1c' && !playlist.disabled && playlist.rows.length === 1,
+    `a link without a playlist: ${JSON.stringify(playlist)}`);
+  await page.evaluate(submitPlaylist('https://www.youtube.com/playlist?list=PL49CF3715CB9EF31D'));
+  await until('the playlist library', () => page.evaluate(`document.querySelectorAll('#library-list .library').length === 2`));
+  playlist = await page.evaluate(PLAYLIST);
+  const lectures = playlist.rows.find((r) => /Linear Algebra/.test(r)) ?? '';
+  expect(playlist.status === 'Linear Algebra: 1 of 2 videos imported. 1 not read: Lec 2 | Elimination with matrices (YouTube says: This video is private).'
+    && playlist.field === '' && !playlist.disabled
+    && /2 guide/.test(lectures) && /From the YouTube playlist https:\/\/www\.youtube\.com\/playlist\?list=PL49CF3715CB9EF31D on this device/.test(lectures) && /Refresh/.test(lectures),
+    `playlist import: ${JSON.stringify(playlist)}`);
+  await page.evaluate(`document.getElementById('library-playlist-form').scrollIntoView({ block: 'center' })`);
+  await page.shot('library-playlist');
   // Settings → Libraries → Image sets: empty, import a labelled folder, remove it.
   const SETS = `({ rows: [...document.querySelectorAll('#image-set-list .image-set')].map((r) => r.textContent), help: document.querySelector('#image-set-list .help')?.textContent ?? null, status: document.getElementById('image-set-status').textContent })`;
   let sets = await page.evaluate(SETS);
@@ -914,7 +948,7 @@ async function library() {
   const errors = await page.evaluate('window.__errors');
   expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
   await page.close();
-  console.log('library: Home + menu (files, folder as library, link list), import → chip with result line, linked state, Escape, Settings → Libraries row, Image sets (empty, import, row, remove with confirmation) checked');
+  console.log('library: Home + menu (files, folder as library, link list), import → chip with result line, linked state, Escape, Settings → Libraries row, playlist import (empty, refused link, two videos with one unread), Image sets (empty, import, row, remove with confirmation) checked');
 }
 
 
@@ -2622,7 +2656,192 @@ async function dictationCase() {
   console.log('dictation: a Dictate bar under each field only with a service chosen; a real recording reaches the backend as 6400-byte pieces of 16 kHz PCM; live text lands at the caret and the finished text replaces it; a clip service fills in at Stop; Escape restores the field; a refused start is said under it; Settings → Learning → Dictation offers the connected services and saves the choice');
 }
 
-const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase };
+// --- video -------------------------------------------------------------------
+
+async function videoCase() {
+  const openLearning = async (query = '') => {
+    const page = await openApp('none', { query });
+    await page.evaluate(click('open-settings'));
+    await until('Settings', () => page.evaluate(`document.getElementById('settings').open`));
+    await page.evaluate(click('tab-btn-learning'));
+    await until('the Video section', () => page.evaluate(shown('#video-section')));
+    return page;
+  };
+  const RULES = ['video-max-mb', 'video-max-minutes', 'video-per-day'];
+  const look = `(() => { const $ = (id) => document.getElementById(id); const key = $('video-key'); const at = document.activeElement;
+    return {
+      after: $('video-section').previousElementSibling.getAttribute('aria-labelledby'), heading: $('video-heading').textContent,
+      label: key.querySelector('label')?.textContent ?? null, field: key.querySelector('input')?.type ?? null,
+      buttons: [...key.querySelectorAll('button')].map((b) => b.textContent), state: $('video-key-state')?.textContent ?? null,
+      off: !$('video-off').hidden && $('video-off').getClientRects().length > 0 ? $('video-off').textContent : null,
+      labels: ${JSON.stringify(RULES)}.map((id) => document.querySelector('label[for="' + id + '"]').textContent),
+      rules: ${JSON.stringify(RULES)}.map((id) => $(id).value), save: $('video-save').disabled,
+      keyStatus: $('video-key-status').textContent, keyError: $('video-key-status').classList.contains('error'),
+      keyRole: $('video-key-status').getAttribute('role'), keyStatusAt: $('video-key-status').previousElementSibling === key,
+      status: $('video-status').textContent, error: $('video-status').classList.contains('error'), role: $('video-status').getAttribute('role'),
+      focus: key.contains(at) ? (at.tagName === 'INPUT' ? 'key field' : at.textContent) : at?.id ?? null,
+    }; })()`;
+  const press = (text) => `(() => { const b = [...document.querySelectorAll('#video-key button')].find((x) => x.textContent.startsWith(${JSON.stringify(text)})); b.focus(); b.click(); })()`;
+  const fillKey = (value) => `(() => { const el = document.querySelector('#video-key input'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input')); })()`;
+
+  // No key: the key field, the "No key yet" line, and the rules as stored.
+  let page = await openLearning();
+  await page.evaluate(`document.getElementById('video-section').scrollIntoView({ block: 'center' })`);
+  const empty = await page.evaluate(look);
+  expect(empty.after === 'dictation-heading' && empty.heading === 'Video' && empty.label === 'TwelveLabs API key' && empty.field === 'password'
+    && JSON.stringify(empty.buttons) === JSON.stringify(['Save key', 'Get a key ↗']) && empty.state === null && empty.off === 'No key yet: video analysis is off.'
+    && JSON.stringify(empty.labels) === JSON.stringify(['Largest video (MB)', 'Longest video (minutes)', 'New videos a day'])
+    && JSON.stringify(empty.rules) === JSON.stringify(['200', '60', '5']) && empty.save && empty.status === '' && empty.role === 'status'
+    && empty.keyStatus === '' && empty.keyRole === 'status' && empty.keyStatusAt,
+    `the Video section with no key: ${JSON.stringify(empty)}`);
+  await page.shot('video-settings');
+  await page.evaluate(press('Get a key'));
+  const opened = await page.evaluate(argsOf('open_external'));
+  expect(JSON.stringify(opened) === JSON.stringify([{ url: 'https://playground.twelvelabs.io/dashboard/api-key' }]), `Get a key: ${JSON.stringify(opened)}`);
+
+  // An empty field and a refused key are said in the key's status line.
+  await page.evaluate(press('Save key'));
+  const blank = await page.evaluate(look);
+  expect(blank.keyStatus === 'Paste a key first.' && blank.keyError && blank.focus === 'key field' && (await page.evaluate(argsOf('save_api_key'))).length === 0,
+    `Save key with an empty field: ${JSON.stringify(blank)}`);
+  await page.evaluate(`window.__bridge.video.refuse = 'TwelveLabs did not accept that key'`);
+  await page.evaluate(fillKey('tlk_wrong'));
+  await page.evaluate(press('Save key'));
+  await until('the refusal', () => page.evaluate(`document.getElementById('video-key-status').textContent === 'TwelveLabs did not accept that key'`));
+  const refused = await page.evaluate(look);
+  expect(refused.keyError && refused.field === 'password' && refused.off !== null && refused.status === '', `a refused key: ${JSON.stringify(refused)}`);
+  await page.evaluate(`window.__bridge.video.refuse = null`);
+
+  // A saved key: the field gives way to the connected line and Remove key.
+  await page.evaluate(fillKey(' tlk_check '));
+  await page.evaluate(press('Save key'));
+  await until('the connected state', () => page.evaluate(`Boolean(document.getElementById('video-key-state'))`));
+  const saved = await page.evaluate(look);
+  expect(saved.state === 'Connected. The key is saved on this device.' && saved.field === null && JSON.stringify(saved.buttons) === JSON.stringify(['Remove key'])
+    && saved.off === null && saved.keyStatus === 'TwelveLabs connected.' && !saved.keyError && saved.focus === 'Remove key',
+    `after Save key: ${JSON.stringify(saved)}`);
+  const keyArgs = (await page.evaluate(argsOf('save_api_key'))).at(-1);
+  expect(JSON.stringify(keyArgs) === JSON.stringify({ provider: 'twelvelabs', key: 'tlk_check' }), `save_api_key: ${JSON.stringify(keyArgs)}`);
+  expect((await page.evaluate(argsOf('set_role_model'))).length === 0, 'saving the TwelveLabs key picked a model');
+
+  await page.shot('video-settings-connected');
+
+  // Connected or not, it is not a provider anywhere else in Settings.
+  const elsewhere = await page.evaluate(`({
+    rows: [...document.querySelectorAll('#provider-list .provider')].map((r) => r.dataset.id), summary: document.getElementById('providers-summary').textContent,
+    dictation: [...document.getElementById('dictation-provider').options].map((o) => o.textContent),
+  })`);
+  expect(elsewhere.rows.length === 3 && !elsewhere.rows.includes('twelvelabs') && elsewhere.summary === '1 connected'
+    && JSON.stringify(elsewhere.dictation) === '["Off"]',
+    `TwelveLabs outside the Video section: ${JSON.stringify(elsewhere)}`);
+
+  await page.evaluate(press('Remove key'));
+  await until('the key field back', () => page.evaluate(`Boolean(document.querySelector('#video-key input'))`));
+  const removed = await page.evaluate(look);
+  expect(removed.state === null && removed.off === 'No key yet: video analysis is off.' && JSON.stringify(removed.buttons) === JSON.stringify(['Save key', 'Get a key ↗'])
+    && removed.keyStatus === '' && removed.focus === 'key field', `after Remove key: ${JSON.stringify(removed)}`);
+  const removedArgs = await page.evaluate(argsOf('remove_credential'));
+  expect(JSON.stringify(removedArgs) === JSON.stringify([{ provider: 'twelvelabs' }]), `remove_credential: ${JSON.stringify(removedArgs)}`);
+
+  // The rules, with no key set: Save follows the fields, and what the core
+  // stored (it keeps each rule in its range) is what the fields then show.
+  await page.evaluate(fill('video-max-minutes', '90'));
+  expect(!(await page.evaluate(look)).save, 'a changed rule did not enable Save');
+  await page.evaluate(fill('video-max-minutes', '60'));
+  expect((await page.evaluate(look)).save, 'Save stayed enabled with the stored rules back in the fields');
+  await page.evaluate(fill('video-max-mb', '500'));
+  await page.evaluate(fill('video-per-day', '0'));
+  await page.evaluate(click('video-save'));
+  await until('the rules saved', () => page.evaluate(`document.getElementById('video-status').textContent.startsWith('Saved')`));
+  const ruled = await page.evaluate(look);
+  const rulesArgs = await page.evaluate(argsOf('set_video_rules'));
+  expect(JSON.stringify(rulesArgs) === JSON.stringify([{ rules: { maxMb: 500, maxMinutes: 60, perDay: 0 } }]), `set_video_rules: ${JSON.stringify(rulesArgs)}`);
+  expect(JSON.stringify(ruled.rules) === JSON.stringify(['200', '60', '1']) && ruled.save && !ruled.error
+    && ruled.status === 'Saved: largest video 200 MB, longest 60 min, 1 new a day.', `rules outside their ranges: ${JSON.stringify(ruled)}`);
+
+  // A field left empty is not sent; an error from the core is said in the error colour.
+  await page.evaluate(fill('video-per-day', ''));
+  await page.evaluate(click('video-save'));
+  const hole = await page.evaluate(look);
+  expect(hole.status === 'Enter a whole number in each field.' && hole.error && hole.focus === 'video-per-day' && !hole.save
+    && (await page.evaluate(argsOf('set_video_rules'))).length === 1, `an empty rule: ${JSON.stringify(hole)}`);
+  await page.evaluate(`window.__bridge.video.refuse = 'could not write settings.json'`);
+  await page.evaluate(fill('video-per-day', '7'));
+  await page.evaluate(click('video-save'));
+  await until('the error', () => page.evaluate(`document.getElementById('video-status').textContent === 'could not write settings.json'`));
+  const failed = await page.evaluate(look);
+  expect(failed.error && !failed.save && JSON.stringify(failed.rules) === JSON.stringify(['200', '60', '7']), `a refused save: ${JSON.stringify(failed)}`);
+  let errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // A key from the environment: the line names the variable; nothing to remove.
+  page = await openLearning('&video=env');
+  await page.evaluate(`document.getElementById('video-section').scrollIntoView({ block: 'center' })`);
+  const env = await page.evaluate(look);
+  expect(env.state === 'Connected. The key comes from TWELVELABS_API_KEY.' && env.field === null && env.buttons.length === 0 && env.off === null
+    && JSON.stringify(env.rules) === JSON.stringify(['200', '60', '5']) && env.save, `a key from the environment: ${JSON.stringify(env)}`);
+  await page.shot('video-settings-env');
+
+  // The job line and the notes disclosure, from the two modules that make
+  // them (no fixture holds a session with a background job): each op is
+  // folded by timeline.js and the job's one item drawn by cards.js.
+  const Q = 'How the pendulum is released';
+  const WHY = 'the request timed out';
+  const jobs = await page.evaluate(`(async () => {
+    const { createTimeline, applyOp } = await import('/timeline.js');
+    const { jobChip } = await import('/cards.js');
+    const run = (kind, question, result) => {
+      const tl = createTimeline(); const lines = []; const cancelled = [];
+      const step = (op) => {
+        const r = applyOp(tl, { opId: kind + lines.length, jobId: 'j1', ...op });
+        const el = jobChip(tl.items[0], { onCancel: async (jobId) => cancelled.push(jobId) });
+        const b = el.querySelector('button'); const notes = el.querySelector('.brief');
+        lines.push({ tag: el.tagName, open: el.open ?? null, cancel: b?.getAttribute('aria-label') ?? null, button: b?.textContent ?? null,
+          text: el.querySelector('summary')?.textContent ?? [...el.childNodes].filter((n) => n !== b).map((n) => n.textContent).join('').trim(),
+          notes: notes ? notes.textContent.trim() : null, danger: el.querySelector('.danger')?.textContent ?? null,
+          items: tl.items.length, updated: Boolean(r?.updated), kind: tl.items[0].jobKind });
+        b?.click();
+      };
+      step({ op: 'job', kind, state: 'running', question });
+      step({ op: 'job', kind, state: 'failed', error: ${JSON.stringify(WHY)} });
+      step({ op: 'job', kind, state: 'aborted' });
+      step({ op: 'job', kind, state: 'done' });
+      if (result) step({ op: 'message', role: 'user', tag: result.tag, content: result.prefix + 'The bob is let go **from rest**.' });
+      return { lines, cancelled };
+    };
+    const lone = createTimeline();
+    applyOp(lone, { op: 'message', opId: 'lone', role: 'user', tag: 'video-notes', content: '[video notes] No job line came first.' });
+    return {
+      video: run('video', ${JSON.stringify(Q)}, { tag: 'video-notes', prefix: '[video notes] ' }),
+      research: run('research', ${JSON.stringify(Q)}, { tag: 'research-brief', prefix: '[research brief] ' }),
+      plan: run('plan'),
+      lone: { kind: lone.items[0].jobKind, text: jobChip(lone.items[0], { onCancel: null }).querySelector('summary').textContent },
+    };
+  })()`);
+  const texts = (j) => j.lines.map((l) => l.text);
+  expect(JSON.stringify(texts(jobs.video)) === JSON.stringify([`Video — ${Q} · running`, `Video failed — ${Q}: ${WHY}`, `Video cancelled — ${Q}`, `Video — ${Q} · done`, `Video notes — ${Q}`]),
+    `video job lines: ${JSON.stringify(texts(jobs.video))}`);
+  const [vRunning, vFailed, , vDone, vNotes] = jobs.video.lines;
+  expect(vRunning.tag === 'P' && vRunning.button === 'Cancel' && vRunning.cancel === `Cancel video: ${Q}` && JSON.stringify(jobs.video.cancelled) === '["j1"]'
+    && jobs.video.lines.slice(1).every((l) => l.cancel === null), `a video job's Cancel: ${JSON.stringify({ vRunning, cancelled: jobs.video.cancelled })}`);
+  expect(vFailed.danger === WHY && vDone.tag === 'P' && vDone.kind === 'video', `a failed and a done video job: ${JSON.stringify({ vFailed, vDone })}`);
+  expect(vNotes.tag === 'DETAILS' && vNotes.open === false && vNotes.notes === 'The bob is let go from rest.' && vNotes.updated && vNotes.items === 1 && vNotes.kind === 'video',
+    `video notes on their job's line: ${JSON.stringify(vNotes)}`);
+  expect(jobs.lone.kind === 'video' && jobs.lone.text === 'Video notes', `video notes with no job line: ${JSON.stringify(jobs.lone)}`);
+  expect(JSON.stringify(texts(jobs.research)) === JSON.stringify([`Research — ${Q} · running`, `Research failed — ${Q}: ${WHY}`, `Research cancelled — ${Q}`, `Research — ${Q} · done`, `Research notes — ${Q}`])
+    && jobs.research.lines[0].cancel === `Cancel research: ${Q}` && jobs.research.lines[4].tag === 'DETAILS' && jobs.research.lines[4].notes === 'The bob is let go from rest.'
+    && jobs.research.lines[4].kind === 'research', `research job lines: ${JSON.stringify(jobs.research.lines)}`);
+  expect(JSON.stringify(texts(jobs.plan)) === JSON.stringify(['Planner — drafting', `Planner — failed: ${WHY}`, 'Planner — cancelled', 'Planner — plan ready'])
+    && jobs.plan.lines[0].cancel === 'Cancel planning', `planner job lines: ${JSON.stringify(jobs.plan.lines)}`);
+  await page.evaluate(`localStorage.removeItem('lh.settings.tab')`);
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('video: Settings → Learning → Video after Dictation: key field + "No key yet" line, Get a key through open_external, an empty and a refused key in the status line, Save key → connected line + Remove key → key field again, a key from the environment named with no Remove, rules Save enabled by a change, out-of-range rules shown as stored, an empty rule not sent, a refused save in the error colour; TwelveLabs absent from Providers and the Dictation services; a video job line running (Cancel), failed, cancelled, done, its notes attached as the closed disclosure with the prefix stripped; research and planner lines unchanged');
+}
+
+const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(cases);
 try {
   for (const name of wanted) {

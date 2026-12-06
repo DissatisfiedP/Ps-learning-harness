@@ -1,12 +1,12 @@
 // Folds a Learn session's op log into the ordered list of things the
 // conversation shows. Items are updated in place (a question block gets its
-// answer and verdict, a job line its state and brief), so every op yields at
+// answer and verdict, a job line its state and notes), so every op yields at
 // most one added or updated item.
 //
 // Item kinds:
 //   user / assistant  { msg }
 //   notice            { text, error?, branch? }      plan-notice / branch-notice messages
-//   job               { jobId, jobKind, state, question, error, result, brief }
+//   job               { jobId, jobKind, state, question, error, result, brief }   `brief`: a research brief or video notes
 //   question          { callId, args, answer, failed, verdict }
 //   choice            { callId, args, answer, failed }
 //   divider           { text }                       compaction
@@ -22,7 +22,12 @@
 // created since the last visible tutor message (they attach to it, or flush
 // as a figures block before the next learner message).
 
-const RESEARCH_PREFIX = /^\[research brief\]\s*/;
+// A background job's result arrives as a tagged user message: tag → the job's
+// kind and the prefix its content starts with.
+const JOB_RESULTS = new Map([
+  ['research-brief', { jobKind: 'research', prefix: /^\[research brief\]\s*/ }],
+  ['video-notes', { jobKind: 'video', prefix: /^\[video notes\]\s*/ }],
+]);
 const NOTICE_PREFIX = /^\[plan update\]\s*/;
 const BRANCH_PREFIX = /^\[branches\]\s*/;
 
@@ -136,8 +141,9 @@ function applyPhase(tl, op) {
 
 function applyMessage(tl, op) {
   const content = op.content ?? '';
-  if (op.tag === 'research-brief') {
-    const brief = content.replace(RESEARCH_PREFIX, '');
+  const delivered = JOB_RESULTS.get(op.tag);
+  if (delivered) {
+    const brief = content.replace(delivered.prefix, '');
     const existing = op.jobId ? jobItem(tl, op.jobId) : null;
     if (existing) {
       existing.brief = brief;
@@ -147,7 +153,7 @@ function applyMessage(tl, op) {
       kind: 'job',
       key: op.jobId ? `job:${op.jobId}` : op.opId,
       jobId: op.jobId ?? null,
-      jobKind: 'research',
+      jobKind: delivered.jobKind,
       state: 'done',
       question: null,
       brief,

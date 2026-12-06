@@ -1987,30 +1987,33 @@ function briefText(item) {
   return null;
 }
 
-/** One line per background job, updated in place. Never announced. */
+/** One line per background job, updated in place. Never announced. A research
+ *  or video job carries its question and, once done, its notes; the planner's
+ *  lines are fixed. */
 export function jobChip(item, { onCancel }) {
   const running = item.state === 'queued' || item.state === 'running';
-  const research = item.jobKind !== 'plan';
+  const planner = item.jobKind === 'plan';
+  const name = item.jobKind === 'video' ? 'Video' : 'Research';
   const q = item.question ?? '';
-  const brief = research && item.state === 'done' ? briefText(item) : null;
+  const brief = !planner && item.state === 'done' ? briefText(item) : null;
   if (brief) {
     const d = h('details', 'job');
-    d.append(h('summary', '', q ? `Research notes — ${q}` : 'Research notes'), prose(brief, 'prose brief'));
+    d.append(h('summary', '', q ? `${name} notes — ${q}` : `${name} notes`), prose(brief, 'prose brief'));
     return d;
   }
   const line = h('p', 'job');
   const subject = q ? ` — ${q}` : '';
   let text;
-  if (research) {
-    if (running) text = `Research${subject} · running`;
-    else if (item.state === 'done') text = `Research${subject} · done`;
-    else if (item.state === 'failed') text = `Research failed${subject}`;
-    else text = `Research cancelled${subject}`;
-  } else {
+  if (planner) {
     if (running) text = 'Planner — drafting';
     else if (item.state === 'done') text = 'Planner — plan ready';
     else if (item.state === 'failed') text = 'Planner — failed';
     else text = 'Planner — cancelled';
+  } else {
+    if (running) text = `${name}${subject} · running`;
+    else if (item.state === 'done') text = `${name}${subject} · done`;
+    else if (item.state === 'failed') text = `${name} failed${subject}`;
+    else text = `${name} cancelled${subject}`;
   }
   line.append(document.createTextNode(text));
   if (item.state === 'failed' && item.error) {
@@ -2019,7 +2022,7 @@ export function jobChip(item, { onCancel }) {
   }
   if (running && item.jobId && onCancel) {
     const b = button('Cancel', 'text');
-    b.setAttribute('aria-label', research ? `Cancel research${q ? `: ${q}` : ''}` : 'Cancel planning');
+    b.setAttribute('aria-label', planner ? 'Cancel planning' : `Cancel ${name.toLowerCase()}${q ? `: ${q}` : ''}`);
     b.addEventListener('click', () => {
       b.disabled = true;
       onCancel(item.jobId).catch(() => (b.disabled = false));
