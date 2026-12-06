@@ -251,6 +251,39 @@ function renderVideo() {
   if (videoEls.section.hidden) return;
   renderVideoKey(p);
   if (videoEls.save.disabled) showVideoRules(settings.video);
+  renderVideoDownloader();
+}
+
+/** yt-dlp's version is its release date (`2026.08.19`); its own warning starts at 90 days. */
+const YTDLP_OLD_DAYS = 90;
+
+/**
+ * What `d` (`video_downloader`: yt-dlp's version or null, whether ffmpeg and
+ * QuickJS-NG are installed, the sharpest picture) means for a YouTube video.
+ */
+export function downloaderLine(d, now = Date.now()) {
+  const own = 'YouTube videos are downloaded by the app itself, at 360p.';
+  if (!d.ytdlp) return `${own} With yt-dlp, ffmpeg and QuickJS-NG (qjs) installed they are downloaded at up to 720p.`;
+  const released = Date.parse(d.ytdlp.split('.').slice(0, 3).join('-'));
+  const old = (now - released) / 86_400_000 > YTDLP_OLD_DAYS
+    ? ` This yt-dlp is more than ${YTDLP_OLD_DAYS} days old. YouTube changes often: update it when downloads start to fail.` : '';
+  const fallback = `When yt-dlp fails, the app downloads the video itself at 360p.${old}`;
+  if (!d.ffmpeg) return `YouTube videos are downloaded with yt-dlp ${d.ytdlp} at 360p: ffmpeg isn't installed, and a sharper picture has to be joined with its sound. ${fallback}`;
+  const js = d.js ? '' : " QuickJS-NG (qjs) isn't installed: yt-dlp needs it, or Deno, to see every file YouTube offers.";
+  return `YouTube videos are downloaded with yt-dlp ${d.ytdlp}, at up to ${d.maxHeight}p.${js} ${fallback}`;
+}
+
+/** The line saying what downloads YouTube videos here, asked for each time Settings opens. */
+async function renderVideoDownloader() {
+  const el = document.getElementById('video-downloader');
+  if (!el) return;
+  try {
+    el.textContent = downloaderLine(await call('video_downloader'));
+    el.hidden = false;
+  } catch {
+    // An older core has no such command; the line stays out.
+    el.hidden = true;
+  }
 }
 
 /** The key field while there is no key; otherwise where the key comes from, with Remove for a saved one. */

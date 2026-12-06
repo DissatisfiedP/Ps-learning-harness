@@ -57,7 +57,9 @@
 //              key (connected line, Remove key) and its removal, a key from
 //              the environment, the three rules (Save enabled by a change,
 //              out-of-range values shown as the core stored them, an empty
-//              field refused), TwelveLabs absent from Providers and the
+//              field refused), the line saying what downloads YouTube videos
+//              (nothing installed, yt-dlp with ffmpeg and qjs, yt-dlp
+//              alone), TwelveLabs absent from Providers and the
 //              Dictation services; and, from timeline.js and cards.js in the
 //              page, a video job's line in each state, its Cancel, its notes
 //              attaching as the closed disclosure, research and planner
@@ -2665,6 +2667,7 @@ async function videoCase() {
     await until('Settings', () => page.evaluate(`document.getElementById('settings').open`));
     await page.evaluate(click('tab-btn-learning'));
     await until('the Video section', () => page.evaluate(shown('#video-section')));
+    await until('the downloader line', () => page.evaluate(shown('#video-downloader')));
     return page;
   };
   const RULES = ['video-max-mb', 'video-max-minutes', 'video-per-day'];
@@ -2674,6 +2677,7 @@ async function videoCase() {
       label: key.querySelector('label')?.textContent ?? null, field: key.querySelector('input')?.type ?? null,
       buttons: [...key.querySelectorAll('button')].map((b) => b.textContent), state: $('video-key-state')?.textContent ?? null,
       off: !$('video-off').hidden && $('video-off').getClientRects().length > 0 ? $('video-off').textContent : null,
+      downloader: $('video-downloader').textContent,
       labels: ${JSON.stringify(RULES)}.map((id) => document.querySelector('label[for="' + id + '"]').textContent),
       rules: ${JSON.stringify(RULES)}.map((id) => $(id).value), save: $('video-save').disabled,
       keyStatus: $('video-key-status').textContent, keyError: $('video-key-status').classList.contains('error'),
@@ -2694,6 +2698,9 @@ async function videoCase() {
     && JSON.stringify(empty.rules) === JSON.stringify(['200', '60', '5']) && empty.save && empty.status === '' && empty.role === 'status'
     && empty.keyStatus === '' && empty.keyRole === 'status' && empty.keyStatusAt,
     `the Video section with no key: ${JSON.stringify(empty)}`);
+  // Nothing installed: the app's own downloader, and what would give more.
+  expect(empty.downloader.includes('by the app itself, at 360p') && empty.downloader.includes('yt-dlp, ffmpeg and QuickJS-NG (qjs)'),
+    `the downloader line with nothing installed: ${empty.downloader}`);
   await page.shot('video-settings');
   await page.evaluate(press('Get a key'));
   const opened = await page.evaluate(argsOf('open_external'));
@@ -2775,13 +2782,26 @@ async function videoCase() {
   expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
   await page.close();
 
-  // A key from the environment: the line names the variable; nothing to remove.
-  page = await openLearning('&video=env');
+  // A key from the environment: the line names the variable; nothing to
+  // remove. This device has yt-dlp, ffmpeg and qjs: the line says the
+  // version and the sharper picture, and that the app's own is the fallback.
+  page = await openLearning('&video=env&ytdlp=all');
   await page.evaluate(`document.getElementById('video-section').scrollIntoView({ block: 'center' })`);
   const env = await page.evaluate(look);
   expect(env.state === 'Connected. The key comes from TWELVELABS_API_KEY.' && env.field === null && env.buttons.length === 0 && env.off === null
     && JSON.stringify(env.rules) === JSON.stringify(['200', '60', '5']) && env.save, `a key from the environment: ${JSON.stringify(env)}`);
+  expect(/yt-dlp \d{4}\.\d\d\.\d\d, at up to 720p/.test(env.downloader) && env.downloader.includes('itself at 360p')
+    && !env.downloader.includes("isn't installed") && !env.downloader.includes('days old'),
+    `the downloader line with all three programs: ${env.downloader}`);
   await page.shot('video-settings-env');
+  await page.close();
+
+  // yt-dlp alone, released long ago: nothing joins a sharper picture with
+  // its sound, and the learner is told the program is old.
+  page = await openLearning('&ytdlp=bare');
+  const bare = (await page.evaluate(look)).downloader;
+  expect(bare.includes('yt-dlp 2025.01.15 at 360p') && bare.includes("ffmpeg isn't installed") && bare.includes('more than 90 days old'),
+    `the downloader line without ffmpeg: ${bare}`);
 
   // The job line and the notes disclosure, from the two modules that make
   // them (no fixture holds a session with a background job): each op is

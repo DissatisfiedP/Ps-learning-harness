@@ -192,9 +192,19 @@
   ];
   const settings = { roles: {}, video: { maxMb: 200, maxMinutes: 60, perDay: 5 } };
   // The core's ranges for the video rules; `__bridge.video.refuse` makes it
-  // refuse a key or the rules with that message.
+  // refuse a key or the rules with that message. `&ytdlp=` says what this
+  // device downloads YouTube videos with: `all` (yt-dlp, ffmpeg and qjs),
+  // `bare` (yt-dlp alone, and an old one), or nothing installed. yt-dlp's
+  // version is its release date: today's, or one from 2025.
   const VIDEO_RANGES = { maxMb: [1, 200], maxMinutes: [1, 120], perDay: [1, 50] };
-  const video = { refuse: null };
+  const ytdlp = new URLSearchParams(location.search).get('ytdlp');
+  const video = {
+    refuse: null,
+    downloader: {
+      ytdlp: { all: new Date().toISOString().slice(0, 10).replaceAll('-', '.'), bare: '2025.01.15' }[ytdlp] ?? null,
+      ffmpeg: ytdlp === 'all', js: ytdlp === 'all', maxHeight: ytdlp === 'all' ? 720 : 360,
+    },
+  };
   const provider = (id) => {
     const p = providers.find((x) => x.id === id);
     if (!p) throw new Error(`unknown provider ${id}`);
@@ -277,6 +287,7 @@
       for (const [k, [min, max]] of Object.entries(VIDEO_RANGES)) settings.video[k] = Math.min(max, Math.max(min, rules[k]));
       return structuredClone(settings.video);
     },
+    video_downloader: () => structuredClone(video.downloader),
     list_models: ({ provider }) => [{ id: `${provider}-model`, name: `${provider} model` }],
     set_role_model: ({ role, choice }) => {
       settings.roles[role] = choice;
