@@ -21,6 +21,8 @@ pub enum ProviderId {
     Deepgram,
     /// Speech-to-text only here: its hosted Whisper models.
     Groq,
+    /// Video understanding only (`crate::video`).
+    Twelvelabs,
 }
 
 /// How the learner connects a provider.
@@ -50,7 +52,8 @@ pub enum Credential {
 pub struct ProviderSpec {
     pub id: ProviderId,
     pub name: &'static str,
-    /// The chat wire; `None` for a provider that only transcribes speech.
+    /// The chat wire; `None` for a provider that serves no chat models
+    /// (speech only, video only).
     #[serde(skip)]
     pub wire: Option<Wire>,
     pub default_base_url: &'static str,
@@ -61,7 +64,7 @@ pub struct ProviderSpec {
 
 /// Every provider serves its models from a listing endpoint; nothing is
 /// hardcoded here. `crate::models` fetches the list (see `docs/models.md`).
-const SPECS: [ProviderSpec; 11] = [
+const SPECS: [ProviderSpec; 12] = [
     ProviderSpec {
         id: ProviderId::Anthropic,
         name: "Anthropic",
@@ -161,10 +164,19 @@ const SPECS: [ProviderSpec; 11] = [
         credential: CredentialKind::ApiKey,
         key_url: Some("https://console.groq.com/keys"),
     },
+    ProviderSpec {
+        id: ProviderId::Twelvelabs,
+        name: "TwelveLabs",
+        wire: None,
+        default_base_url: "https://api.twelvelabs.io/v1.3",
+        env_var: "TWELVELABS_API_KEY",
+        credential: CredentialKind::ApiKey,
+        key_url: Some("https://playground.twelvelabs.io/dashboard/api-key"),
+    },
 ];
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 11] = [
+    pub const ALL: [ProviderId; 12] = [
         ProviderId::Anthropic,
         ProviderId::ClaudeCode,
         ProviderId::Openai,
@@ -176,6 +188,7 @@ impl ProviderId {
         ProviderId::Workbuddy,
         ProviderId::Deepgram,
         ProviderId::Groq,
+        ProviderId::Twelvelabs,
     ];
 
     pub fn spec(self) -> &'static ProviderSpec {
@@ -236,7 +249,10 @@ impl ProviderId {
             ProviderId::Deepseek => Some("deepseek"),
             ProviderId::Zai => Some("zai"),
             ProviderId::Venice => Some("venice"),
-            ProviderId::Workbuddy | ProviderId::Deepgram | ProviderId::Groq => None,
+            ProviderId::Workbuddy
+            | ProviderId::Deepgram
+            | ProviderId::Groq
+            | ProviderId::Twelvelabs => None,
         }
     }
 
@@ -274,6 +290,7 @@ impl ProviderId {
                 AUTHORIZATION.as_str(),
                 &format!("Token {key}"),
             )?,
+            ProviderId::Twelvelabs => insert(&mut headers, "x-api-key", key)?,
             _ => insert(
                 &mut headers,
                 AUTHORIZATION.as_str(),

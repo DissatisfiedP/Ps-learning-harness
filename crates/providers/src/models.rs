@@ -152,10 +152,9 @@ pub async fn list(
                 .collect())
         }
         ProviderId::Workbuddy => unreachable!("handled above"),
-        ProviderId::Deepgram | ProviderId::Groq => Err(ProviderError::Config(format!(
-            "{} has no chat models",
-            provider.spec().name
-        ))),
+        ProviderId::Deepgram | ProviderId::Groq | ProviderId::Twelvelabs => Err(
+            ProviderError::Config(format!("{} has no chat models", provider.spec().name)),
+        ),
     }
 }
 

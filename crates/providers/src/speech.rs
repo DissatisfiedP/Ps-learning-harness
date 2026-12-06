@@ -123,7 +123,10 @@ impl ProviderId {
                 max_clip_seconds: Some(30),
                 ..clip("glm-asr-2512")
             },
-            ProviderId::Anthropic | ProviderId::Deepseek | ProviderId::Workbuddy => return None,
+            ProviderId::Anthropic
+            | ProviderId::Deepseek
+            | ProviderId::Workbuddy
+            | ProviderId::Twelvelabs => return None,
         })
     }
 
@@ -771,13 +774,16 @@ mod tests {
             ProviderId::Anthropic,
             ProviderId::Deepseek,
             ProviderId::Workbuddy,
+            ProviderId::Twelvelabs,
         ] {
             assert!(id.speech().is_none());
             assert!(id.speech_endpoint(&cred, None, None, None).is_err());
         }
-        // Every provider is either a chat provider, a speech provider or both.
+        // Every provider serves chat models, transcribes speech or watches
+        // videos; none is in the list for nothing.
         for id in ProviderId::ALL {
-            assert!(id.spec().wire.is_some() || id.speech().is_some(), "{id:?}");
+            let used = id.spec().wire.is_some() || id.speech().is_some() || id.watches_video();
+            assert!(used, "{id:?}");
         }
     }
 

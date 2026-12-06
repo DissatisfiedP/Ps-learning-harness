@@ -14,6 +14,7 @@ mod openai_chat;
 mod openai_responses;
 pub mod speech;
 mod sse;
+pub mod video;
 pub mod workbuddy;
 
 use futures_util::StreamExt;
@@ -269,6 +270,8 @@ pub enum ProviderError {
     Protocol(String),
     #[error("transcription failed: {0}")]
     Speech(String),
+    #[error("video analysis failed: {0}")]
+    Video(String),
 }
 
 impl ProviderError {

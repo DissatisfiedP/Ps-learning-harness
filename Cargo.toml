@@ -17,7 +17,8 @@ serde = { version = "1", features = ["derive"] }
 # (LearnHarness made the same ruling for `explanation` before `correctAnswer`).
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+# fs: a video is uploaded from a file, not from memory (providers/src/video.rs).
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util", "fs"] }
 # multipart: speech clips are uploaded as a file part (providers/src/speech.rs).
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 futures-util = "0.3"
