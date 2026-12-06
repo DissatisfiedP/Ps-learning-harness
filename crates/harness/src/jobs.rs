@@ -243,6 +243,13 @@ impl Harness {
                 Ok(summary) => JobEnd::Done(Some(summary)),
                 Err(e) => JobEnd::Failed(e.to_string()),
             },
+            // A video the tutor asked to have watched (`video.rs`): minutes
+            // of downloading, uploading and waiting, so it runs here and its
+            // notes arrive as a message.
+            "video" => match self.video_watch(args).await {
+                Ok(notes) => JobEnd::Done(Some(json!({ "notes": notes }))),
+                Err(e) => JobEnd::Failed(e),
+            },
             other => JobEnd::Failed(format!("unknown job kind `{other}`")),
         }
     }
@@ -290,6 +297,20 @@ impl Harness {
                     None => format!(
                         "[plan update] {}",
                         q.result.get("notice").and_then(Value::as_str).unwrap_or("")
+                    ),
+                },
+            ),
+            "video" => (
+                "video-notes",
+                match q.result.get("error").and_then(Value::as_str) {
+                    Some(e) => format!(
+                        "[video notes] {} — the video could not be watched: {e}",
+                        q.question
+                    ),
+                    None => format!(
+                        "[video notes] {}\n\n{}",
+                        q.question,
+                        q.result.get("notes").and_then(Value::as_str).unwrap_or("")
                     ),
                 },
             ),
@@ -383,13 +404,24 @@ impl Harness {
         // always told to record the field guide (§6).
         let mut flags = HashSet::new();
         flags.insert("field_guide".to_owned());
+        // With a TwelveLabs key set, the researcher may have a video watched.
+        let video = self.video_on();
+        if video {
+            flags.insert("video".to_owned());
+        }
         let mut system = composer.compose_job("jobs/researcher.md", &values, &flags)?;
         system.push_str(&self.library_prompt(&ops, "researcher")?);
-        let tools = tools::researcher_tools();
+        let mut tools = tools::researcher_tools();
+        if video {
+            tools.push(tools::video_watch(false));
+        }
         let cache_key = op_id();
         // Page images the model has been shown this run (a scan it asked to
         // look at), capped so a long document can't flood the context.
         let mut page_images = 0usize;
+        // Videos sent to be watched this run: each costs the learner's
+        // TwelveLabs minutes and takes minutes.
+        let mut videos = 0usize;
         let mut messages = vec![Message::text(Role::User, "Begin the task.")];
         // The latest assistant text, which a run that never calls
         // `brief_submit` is salvaged from (see `salvage_brief`).
@@ -445,7 +477,8 @@ impl Harness {
                         true,
                     )
                 } else {
-                    self.research_tool(&kind, c, &mut page_images).await
+                    self.research_tool(&kind, c, &mut page_images, &mut videos)
+                        .await
                 };
                 let (content, is_error) = match step {
                     ResearchStep::Brief(b) => {
@@ -507,6 +540,7 @@ impl Harness {
         task_kind: &str,
         call: &ToolCall,
         page_images: &mut usize,
+        videos: &mut usize,
     ) -> ResearchStep {
         let args = &call.arguments;
         let fail = |e: String| ResearchStep::Result(format!("{} failed: {e}", call.name), true);
@@ -537,6 +571,25 @@ impl Harness {
                 },
                 Err(e) => fail(e),
             },
+            "video_search" => match req_str(args, "query") {
+                Ok(query) => match crate::youtube::search(&self.web, query).await {
+                    Ok(text) => ResearchStep::Result(text, false),
+                    Err(e) => fail(e),
+                },
+                Err(e) => fail(e),
+            },
+            "video_watch" => {
+                if *videos >= MAX_VIDEOS_PER_RUN {
+                    return fail(format!(
+                        "{MAX_VIDEOS_PER_RUN} videos were already sent in this run; work with their notes and the captions"
+                    ));
+                }
+                *videos += 1;
+                match self.video_watch(args).await {
+                    Ok(notes) => ResearchStep::Result(notes, false),
+                    Err(e) => fail(e),
+                }
+            }
             "source_outline" | "source_search" | "source_read" => {
                 let Some(root) = files::home_dir() else {
                     return fail("no home directory on this device".into());
@@ -1402,6 +1455,8 @@ impl Harness {
 
 /// Most page images one researcher run may see.
 const MAX_PAGE_IMAGES_PER_RUN: usize = 4;
+/// Most videos one researcher run may send to be watched.
+const MAX_VIDEOS_PER_RUN: usize = 2;
 
 /// One page-image call, once its PDF is loaded and the page's text layer
 /// looked at (`source_page_image`, `library_page_image`).

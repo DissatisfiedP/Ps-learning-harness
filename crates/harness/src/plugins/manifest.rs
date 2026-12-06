@@ -144,6 +144,7 @@ pub fn core_tool_names() -> std::collections::BTreeSet<String> {
     names.extend([
         tools::checker_audit_tool().name,
         tools::checker_necessity_tool().name,
+        tools::video_watch(true).name,
     ]);
     names
 }

@@ -3,7 +3,9 @@
 //! isn't available offline; a small converter is enough for reading
 //! articles), truncated to about 40k characters. A PDF comes back as
 //! page-tagged text (`[p.3] …`), so a paper can be read without leaving the
-//! tool; a scanned page says it has no text layer.
+//! tool; a scanned page says it has no text layer. A YouTube video comes
+//! back as its captions tagged by time (`[4:10] …`), a playlist as its
+//! videos in order (`youtube.rs`).
 //!
 //! Every fetch goes through a [`GuardedClient`]: a URL the model was steered
 //! to must not reach this device, its LAN or a cloud metadata service. Only
@@ -27,8 +29,8 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::Url;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
-const MAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_CHARS: usize = 40_000;
+pub(crate) const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_CHARS: usize = 40_000;
 const MAX_REDIRECTS: usize = 10;
 const USER_AGENT: &str = "LearningHarness/0.1 (researcher)";
 
@@ -236,13 +238,49 @@ impl GuardedClient {
     /// response and its lowercased content type.
     pub async fn get(&self, url: &str) -> Result<(reqwest::Response, String), String> {
         let url = self.check_url(url)?;
-        let resp = self
-            .client
-            .get(url)
-            .header("user-agent", USER_AGENT)
-            .timeout(TIMEOUT)
-            .send()
+        self.send(self.client.get(url).timeout(TIMEOUT)).await
+    }
+
+    /// POST `body` as JSON through the guard; otherwise as
+    /// [`GuardedClient::get`].
+    pub async fn post_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+    ) -> Result<(reqwest::Response, String), String> {
+        let url = self.check_url(url)?;
+        self.send(self.client.post(url).json(body).timeout(TIMEOUT))
             .await
+    }
+
+    /// GET a file too large for the 20 s every other fetch gets: the whole
+    /// transfer has no time limit, so the reader sets one per piece
+    /// ([`save`]). `range` asks for those bytes only (first and last,
+    /// inclusive).
+    pub async fn open(
+        &self,
+        url: &str,
+        range: Option<(u64, u64)>,
+    ) -> Result<(reqwest::Response, String), String> {
+        let url = self.check_url(url)?;
+        let mut request = self.client.get(url);
+        if let Some((first, last)) = range {
+            request = request.header("range", format!("bytes={first}-{last}"));
+        }
+        self.send(request).await
+    }
+
+    async fn send(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<(reqwest::Response, String), String> {
+        // The answer's first line and headers get 20 s whatever the body is
+        // allowed: a request with no limit on the whole transfer
+        // ([`GuardedClient::open`]) would otherwise wait for them forever.
+        let sent = request.header("user-agent", USER_AGENT).send();
+        let resp = tokio::time::timeout(TIMEOUT, sent)
+            .await
+            .map_err(|_| "the server didn't answer within 20 s".to_owned())?
             .map_err(fetch_error)?;
         let status = resp.status();
         if !status.is_success() {
@@ -288,6 +326,53 @@ fn fetch_error(e: reqwest::Error) -> String {
     refused.unwrap_or_else(|| format!("fetch failed: {}", e.without_url()))
 }
 
+/// Why a download into a file ended early.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Stopped {
+    /// The file is larger than the room given; its size when the server
+    /// said it.
+    TooLarge(Option<u64>),
+    /// Anything else, worded for the model.
+    Failed(String),
+}
+
+impl From<String> for Stopped {
+    fn from(why: String) -> Self {
+        Stopped::Failed(why)
+    }
+}
+
+/// Write a response's body to the end of `file`, at most `room` bytes. A
+/// body the server says is larger is refused before any of it is read; one
+/// that turns out larger is stopped there, and what was written stays.
+/// Each piece has 20 s to arrive. Returns the bytes written.
+pub(crate) async fn save(
+    mut resp: reqwest::Response,
+    file: &mut tokio::fs::File,
+    room: u64,
+) -> Result<u64, Stopped> {
+    use tokio::io::AsyncWriteExt as _;
+    if let Some(bytes) = resp.content_length().filter(|bytes| *bytes > room) {
+        return Err(Stopped::TooLarge(Some(bytes)));
+    }
+    let unwritten = |e: std::io::Error| format!("the download can't be written ({e})");
+    let mut written = 0u64;
+    loop {
+        let piece = tokio::time::timeout(TIMEOUT, resp.chunk())
+            .await
+            .map_err(|_| "the download stalled for 20 s".to_owned())?
+            .map_err(|e| format!("the download failed: {}", e.without_url()))?;
+        let Some(piece) = piece else { break };
+        written += piece.len() as u64;
+        if written > room {
+            return Err(Stopped::TooLarge(None));
+        }
+        file.write_all(&piece).await.map_err(unwritten)?;
+    }
+    file.flush().await.map_err(unwritten)?;
+    Ok(written)
+}
+
 /// True when the URL's path ends in `.pdf` (query string and fragment
 /// ignored), so a PDF gets the larger fetch cap before its headers arrive.
 fn looks_like_pdf_url(url: &str) -> bool {
@@ -329,6 +414,12 @@ pub(crate) async fn read_body(
 
 /// Fetch a page as text. Errors are written for the model.
 pub async fn page_fetch(client: &GuardedClient, url: &str) -> Result<String, String> {
+    if let Some(video) = crate::youtube::Video::from_url(url) {
+        return crate::youtube::transcript(client, &video).await;
+    }
+    if let Some(list) = crate::youtube::Playlist::from_url(url) {
+        return crate::youtube::listing(client, &list).await;
+    }
     let pdf_url = looks_like_pdf_url(url);
     let (resp, content_type) = client.get(url).await?;
     let pdf = pdf_url || content_type.contains("pdf");
@@ -513,7 +604,7 @@ fn collapse(s: &str) -> String {
     out
 }
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_owned();
     }

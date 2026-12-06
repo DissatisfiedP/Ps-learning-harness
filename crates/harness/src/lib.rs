@@ -34,8 +34,10 @@ mod sessions;
 pub mod state;
 pub mod sync;
 pub mod tools;
+pub mod video;
 mod web;
 mod workspace;
+mod youtube;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,7 +67,7 @@ pub use knowledge::{
     Checks, KnowledgeChain, KnowledgeEdge, KnowledgeMap, KnowledgeNode, KnowledgeTopic,
     ProposedSplit, SplitGroup,
 };
-pub use library::{ImportOptions, ImportProgress, ImportReport, LibrarySummary};
+pub use library::{ImportOptions, ImportProgress, ImportReport, LibrarySummary, PlaylistReport};
 pub use plugins::{PluginManifest, PluginSource};
 pub use practice::PracticeView;
 pub use prompts::{Composer, TemplateValues};
@@ -79,6 +81,7 @@ pub use state::SessionState;
 pub use sync::{
     ConflictPath, SyncConfig, SyncReport, SyncStatus, WebdavConfig, WebdavReport, WebdavStatus,
 };
+pub use video::VideoRules;
 
 const LOGIN_POLL: Duration = Duration::from_millis(1500);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -123,10 +126,12 @@ pub struct ProviderStatus {
     pub base_url: Option<String>,
     pub default_base_url: &'static str,
     /// It serves chat models, so a role can use it. `false` for a provider
-    /// that only transcribes speech.
+    /// that only transcribes speech or only watches videos.
     pub chat: bool,
     /// What it offers for dictation, when it transcribes speech.
     pub speech: Option<providers::speech::SpeechSpec>,
+    /// It watches videos (`video.rs`); its key is set in Settings → Video.
+    pub video: bool,
 }
 /// In-memory token usage per role (architecture §4.22). Accumulated as model
 /// calls complete; never persisted (derived, device-local).
@@ -712,6 +717,7 @@ impl Harness {
                     default_base_url: spec.default_base_url,
                     chat: spec.wire.is_some(),
                     speech: id.speech(),
+                    video: id.watches_video(),
                 }
             })
             .collect()

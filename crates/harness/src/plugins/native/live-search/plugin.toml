@@ -22,7 +22,7 @@ entry = "web"
 
 [[tool]]
 name = "live_search_fetch"
-description = "Fetch a public web page and return its readable text (PDFs as page-tagged text)."
+description = "Fetch a public web page and return its readable text (PDFs as page-tagged text, a YouTube video as its captions tagged by time)."
 agents = ["tutor"]
 input = "schemas/live_search_fetch.json"
 entry = "fetch"

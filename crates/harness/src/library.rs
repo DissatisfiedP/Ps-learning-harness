@@ -29,9 +29,15 @@
 //! Kinds are cheap heuristics over the path, the first heading and (for
 //! question banks) the shape of the text: `question-guide`,
 //! `question-bank`, `guide`, `notes`, `reference`.
+//!
+//! A library can also be made from a YouTube playlist
+//! (`library/playlist.rs`): what each video says is written as a Markdown
+//! file into a device-local folder, and that folder is imported like any
+//! other.
 
 mod index;
 mod office;
+mod playlist;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -48,6 +54,8 @@ use crate::prompts::{render, Composer, TemplateValues};
 use crate::sessions::{Attachment, Op};
 use crate::workspace::sha256_hex;
 use crate::{now_iso, Error, Harness};
+
+pub use playlist::{PlaylistReport, Unread};
 
 /// Default per-file size cap at import, in MB (the learner may change it).
 pub const DEFAULT_MAX_FILE_MB: u64 = 50;
@@ -450,6 +458,9 @@ pub struct LibrarySummary {
     pub max_file_bytes: u64,
     /// The imported folder, when this device imported it (device-local).
     pub source: Option<String>,
+    /// The playlist's link, when this device made the library from a
+    /// YouTube playlist (its source folder is `<config>/youtube/<id>`).
+    pub playlist: Option<String>,
     /// Whether this device holds the copied originals (and can refresh).
     pub originals: bool,
 }
@@ -468,7 +479,9 @@ pub struct ImportReport {
 }
 
 /// Streamed while an import runs: `scan`, then `extract` once per file,
-/// then `done`.
+/// then `done`. A playlist import sends `fetch` once per video first, with
+/// the video's title as `path`; the library is chosen after the videos are
+/// read, so those events carry an empty `slug`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportProgress {
@@ -676,6 +689,10 @@ fn summary(lib: &Library, config: &Path) -> LibrarySummary {
         source: local
             .as_ref()
             .map(|l| l.source.to_string_lossy().into_owned()),
+        playlist: local
+            .as_ref()
+            .and_then(|l| playlist::of_source(config, &l.source))
+            .map(|p| p.link()),
         originals: local.is_some() && local_dir(config, &lib.slug).join("originals").is_dir(),
     }
 }
@@ -1252,6 +1269,18 @@ fn classify(rel: &str, title: &str, text: &str) -> Kind {
     Kind::Reference
 }
 
+/// A file's kind in a library. A playlist library holds a course's outline
+/// and its lectures, which are courseware whatever a title says: a lecture
+/// called "Exam review questions" is not a question bank. [`classify`]
+/// reads names, so it is not asked about them.
+fn kind_of(lectures: bool, rel: &str, title: &str, text: &str) -> Kind {
+    if lectures {
+        Kind::Guide
+    } else {
+        classify(rel, title, text)
+    }
+}
+
 /// Cut text at the last line break before [`MAX_TEXT_BYTES`], with a note.
 fn cap_text(mut text: String) -> (String, bool) {
     if text.len() <= MAX_TEXT_BYTES {
@@ -1376,6 +1405,7 @@ fn import_file(
     bytes: &[u8],
     sha256: String,
     max_file_bytes: u64,
+    lectures: bool,
 ) -> Result<LibraryFile, Error> {
     let ex = extract(c.format, bytes, &c.rel, max_file_bytes);
     let target = text_path(repo, slug, &c.rel);
@@ -1383,7 +1413,7 @@ fn import_file(
     let mut note = ex.note;
     let mut text_bytes = 0;
     let classify_text = ex.text.as_deref().unwrap_or("");
-    let kind = classify(&c.rel, &ex.title, classify_text);
+    let kind = kind_of(lectures, &c.rel, &ex.title, classify_text);
     match ex.text {
         Some(text) => {
             let (text, cut) = cap_text(text);
@@ -1466,6 +1496,7 @@ fn import_into(
         lib.max_file_bytes = max;
     }
     let old_local = load_local(config, slug).filter(|l| l.source == source);
+    let lectures = playlist::of_source(config, source).is_some();
 
     let tell = |progress: &mut dyn FnMut(&ImportProgress), stage, done, total, path| {
         progress(&ImportProgress {
@@ -1534,7 +1565,7 @@ fn import_into(
                 unchanged += 1;
             }
             None => {
-                let f = import_file(repo, slug, c, &bytes, hash, lib.max_file_bytes)?;
+                let f = import_file(repo, slug, c, &bytes, hash, lib.max_file_bytes, lectures)?;
                 extracted.push(c.rel.clone());
                 if prev.is_some() {
                     changed += 1;
@@ -1557,7 +1588,7 @@ fn import_into(
                 }
                 Status::NoText | Status::Failed => String::new(),
             };
-            let kind = classify(&f.path, &f.title, &text);
+            let kind = kind_of(lectures, &f.path, &f.title, &text);
             if kind != f.kind {
                 f.kind = kind;
                 reclassified += 1;
@@ -1654,6 +1685,34 @@ fn choose_slug(repo: &Path, config: &Path, source: &Path, name: &str) -> String 
         }
     }
     unreachable!("an unused slug always exists")
+}
+
+/// Import `source` into the library it belongs to ([`choose_slug`]). A new
+/// library is named `name` and described by `description` unless `options`
+/// say otherwise; an existing one keeps what `options` leave unset.
+fn import_source(
+    repo: &Path,
+    config: &Path,
+    source: &Path,
+    name: String,
+    description: Option<String>,
+    options: ImportOptions,
+    progress: &mut dyn FnMut(&ImportProgress),
+) -> Result<ImportReport, Error> {
+    let name = options
+        .name
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(name);
+    let slug = choose_slug(repo, config, source, &name);
+    let fresh = load(repo, &slug)?.is_none();
+    let meta = Meta {
+        name: if fresh { Some(name) } else { options.name },
+        description: options.description.or(description.filter(|_| fresh)),
+        topic: options.topic,
+        max_file_bytes: options.max_file_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
+    };
+    import_into(repo, config, &slug, source, meta, progress)
 }
 
 // ---------------------------------------------------------------------------
@@ -2493,20 +2552,15 @@ impl Harness {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "library".into());
-        let name = options
-            .name
-            .clone()
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| folder_name.clone());
-        let slug = choose_slug(&self.repo, &self.config_dir, &source, &name);
-        let fresh = load(&self.repo, &slug)?.is_none();
-        let meta = Meta {
-            name: if fresh { Some(name) } else { options.name },
-            description: options.description,
-            topic: options.topic,
-            max_file_bytes: options.max_file_mb.map(|mb| mb.saturating_mul(1024 * 1024)),
-        };
-        let report = import_into(&self.repo, &self.config_dir, &slug, &source, meta, progress)?;
+        let report = import_source(
+            &self.repo,
+            &self.config_dir,
+            &source,
+            folder_name,
+            None,
+            options,
+            progress,
+        )?;
         self.sync_in_background();
         Ok(report)
     }
@@ -2553,8 +2607,9 @@ impl Harness {
     }
 
     /// Remove a library: its text and index from the repo (every device, at
-    /// the next sync) and this device's copied originals. The source folder
-    /// is never touched.
+    /// the next sync) and this device's copied originals. A folder the
+    /// learner picked is never touched; a playlist's lecture files, which
+    /// the app wrote, are deleted.
     pub fn library_remove(&self, slug: &str) -> Result<(), Error> {
         check_slug(slug)?;
         let _busy = Busy::claim(&self.repo, slug)?;
@@ -2565,6 +2620,12 @@ impl Harness {
         }
         if repo_dir.exists() {
             fs::remove_dir_all(&repo_dir)?;
+        }
+        let lectures = load_local(&self.config_dir, slug)
+            .map(|l| l.source)
+            .filter(|s| playlist::of_source(&self.config_dir, s).is_some());
+        if let Some(folder) = lectures.filter(|f| f.exists()) {
+            fs::remove_dir_all(folder)?;
         }
         if local.exists() {
             fs::remove_dir_all(&local)?;
@@ -2629,7 +2690,7 @@ mod tests {
     use super::*;
     use crate::pdf::fixtures::text_pdf;
 
-    fn temp(name: &str) -> PathBuf {
+    pub(super) fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("lh-library-{name}-{}", ulid::Ulid::new()));
         fs::create_dir_all(&dir).unwrap();
         dir

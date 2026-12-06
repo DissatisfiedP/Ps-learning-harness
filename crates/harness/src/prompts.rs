@@ -998,6 +998,31 @@ mod tests {
         );
     }
 
+    /// Having a video watched is described only to an agent that has the
+    /// tool (the `video` flag: a TwelveLabs key is set), and only the tutor
+    /// and the researcher ever are: with the flag on, no other agent's
+    /// prompt names it.
+    #[test]
+    fn only_the_tutor_and_the_researcher_are_told_about_watching_a_video() {
+        let without = compose_matrix(&flags());
+        for (label, text) in &without {
+            assert!(!text.contains("video_watch"), "{label} names the tool");
+        }
+        let with = compose_matrix(&HashSet::from(["video".to_owned()]));
+        for (label, text) in &with {
+            assert!(!text.contains("{{"), "{label} left a placeholder");
+            let told = text.contains("video_watch");
+            let may = label.starts_with("tutor/") || label == "jobs/researcher";
+            assert_eq!(told, may, "{label}");
+            if told {
+                assert!(
+                    text.contains("a call without it is refused"),
+                    "{label} lacks the rule that the picture must be needed"
+                );
+            }
+        }
+    }
+
     /// The learner's writing instructions reach the planner and the coach
     /// too, ahead of each agent's base, and render with a `{{` in them.
     #[test]

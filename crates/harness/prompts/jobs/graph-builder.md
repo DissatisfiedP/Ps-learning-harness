@@ -100,7 +100,7 @@ The field guide belongs to **topics**, not sessions: it must survive this sessio
 `venues: [{ topicId, kind, name, url?, entryLevel, note, checked? }]`
 
 - `topicId` — the topic whose material the venue serves. If a venue serves two topics, attach it to the **nearest ancestor both share** (one row, not two copies), or to the closer one when the other only borrows it.
-- `kind` — `ask` (a place to get help: Q&A sites, forums, a person or local group), `discussion` (where the field argues: communities, mailing lists, conference talk threads) or `reference` (texts, docs, lecture notes, papers). Asking works at every level; discussion and reference unlock with their entry level.
+- `kind` — `ask` (a place to get help: Q&A sites, forums, a person or local group), `discussion` (where the field argues: communities, mailing lists, conference talk threads) or `reference` (texts, docs, lecture notes, papers, videos; a video keeps the `name` and `url` the brief gave it, minutes included). Asking works at every level; discussion and reference unlock with their entry level.
 - `entryLevel` — what the learner must already hold for it to be useful ("anyone", "op-amp basics", "one variable calculus"). Copy the brief's wording when it has one; do not invent a difficulty.
 - `note` — one line on what the venue is good for. `url` — the real address when one is known; a venue with no URL is still useful, so never invent one. `checked` — the date the brief confirmed the venue is active, when it says.
 - Only submit venues the messages actually support. No venue from your own general knowledge, and no venue for a topic this session did not touch.

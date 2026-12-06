@@ -206,6 +206,9 @@ pub struct Settings {
     /// dictation is off (`dictation.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictation: Option<crate::dictation::DictationChoice>,
+    /// The learner's limits on videos sent to be watched (`video.rs`).
+    #[serde(default)]
+    pub video: crate::video::VideoRules,
 }
 
 /// The default starting point: the full probe, which is the most useful one

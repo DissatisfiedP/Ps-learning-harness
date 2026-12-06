@@ -24,7 +24,7 @@ use harness::providers::{ModelInfo, ProviderId};
 use harness::{
     AgentEvent, Coalescer, DictationChoice, DictationStart, Envelope, Harness, KnowledgeMap, Mode,
     ModelChoice, ModelRole, ProviderStatus, RemovedPlugin, RoleInfo, RoleTestResult,
-    RoleUsageEntry, Session, SessionState, SessionSummary, Settings,
+    RoleUsageEntry, Session, SessionState, SessionSummary, Settings, VideoRules,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::webview::{PermissionKind, PermissionResponse};
@@ -726,6 +726,23 @@ async fn library_import(
     .await
 }
 
+/// Import a YouTube playlist as a library of what each video says; a
+/// playlist this device imported before gets its new videos and loses its
+/// removed ones. Progress starts with one `fetch` event per video. Desktop
+/// only.
+#[tauri::command]
+async fn library_import_playlist(
+    h: H<'_>,
+    url: String,
+    options: Option<harness::ImportOptions>,
+    on_progress: Channel,
+) -> Result<harness::PlaylistReport> {
+    let mut send = progress_to(on_progress);
+    h.library_import_playlist(&url, options.unwrap_or_default(), &mut send)
+        .await
+        .map_err(err)
+}
+
 #[tauri::command]
 async fn library_refresh(
     h: H<'_>,
@@ -843,6 +860,14 @@ async fn set_starting_point(h: H<'_>, value: String) -> Result<()> {
 #[tauri::command]
 async fn set_writing_style(h: H<'_>, value: String) -> Result<()> {
     blocking(&h, move |h| h.save_writing_style(&value)).await
+}
+
+/// Saves the learner's limits on videos sent to be watched (docs/video.md)
+/// and returns them as saved: the core brings them inside what the service
+/// takes.
+#[tauri::command]
+async fn set_video_rules(h: H<'_>, rules: VideoRules) -> Result<VideoRules> {
+    blocking(&h, move |h| h.set_video_rules(rules)).await
 }
 
 // ---- dictation (docs/dictation.md) ---------------------------------------------
@@ -1318,6 +1343,7 @@ pub fn run() {
             install_candidate,
             libraries,
             library_import,
+            library_import_playlist,
             library_refresh,
             library_remove,
             library_update,
@@ -1329,6 +1355,7 @@ pub fn run() {
             reminders::reminder_support,
             reminders::reminders_sync,
             set_dictation,
+            set_video_rules,
             dictation_start,
             dictation_audio,
             dictation_finish,

@@ -98,6 +98,31 @@ pub(crate) fn message_send() -> ToolSpec {
     )
 }
 
+/// Have a video model watch a video (`video.rs`), offered to the researcher
+/// and the tutor while a TwelveLabs key is set. `background`: the tutor's,
+/// whose answer arrives later as a message; the researcher waits for its.
+pub(crate) fn video_watch(background: bool) -> ToolSpec {
+    let arrives = if background {
+        "Returns an acknowledgement; the notes arrive later as a `[video notes]` message, so keep going meanwhile."
+    } else {
+        "Returns the notes; expect to wait some minutes."
+    };
+    tool(
+        "video_watch",
+        &format!(
+            "Have a video model (TwelveLabs) watch a video and answer a question about it. Only for what the picture holds and the captions don't: a demonstration, a technique done by hand, what is drawn, written or shown on screen. Read the captions first; when what is said answers the question, don't call this. Each call downloads the video, spends the learner's TwelveLabs minutes and takes minutes. {arrives}"
+        ),
+        json!({
+            "url": { "type": "string", "description": "A YouTube video link, or a direct link to a video file. Not a page that plays a video." },
+            "question": { "type": "string", "description": "What to find out from watching, as one specific question." },
+            "visualNeed": { "type": "string", "description": "What the question needs from the picture, and why the captions don't give it. A call without a real reason is refused." },
+            "from": { "type": ["number", "string"], "description": "Watch only from here: seconds, or a time like `4:10` from the captions' tags. Give the part whenever you know it; a part costs less than the whole." },
+            "to": { "type": ["number", "string"], "description": "Watch only up to here: seconds, or a time like `9:30`." }
+        }),
+        &["url", "question", "visualNeed"],
+    )
+}
+
 fn verdict_record() -> ToolSpec {
     tool(
         "verdict_record",
@@ -435,10 +460,13 @@ pub fn tutor_tools(phase: Phase, workspace: bool) -> Vec<ToolSpec> {
 }
 
 /// The tutor's own tool names in every phase (anything else is a plugin's).
+/// `video_watch` is offered only while a TwelveLabs key is set, and is the
+/// tutor's own whenever it is.
 static CORE_TUTOR_TOOLS: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
     [Phase::Measure, Phase::Teach, Phase::Close]
         .into_iter()
         .flat_map(|phase| tutor_tools(phase, true))
+        .chain([video_watch(true)])
         .map(|t| t.name)
         .collect()
 });
@@ -632,9 +660,15 @@ pub fn researcher_tools() -> Vec<ToolSpec> {
         ),
         tool(
             "page_fetch",
-            "Fetch a web page as text (HTML converted, truncated to about 40k characters); a PDF comes back as its pages tagged `[p.N]`.",
+            "Fetch a web page as text (HTML converted, truncated to about 40k characters); a PDF comes back as its pages tagged `[p.N]`. A YouTube video link comes back as what is said in the video, tagged by time (`[4:10]`), from its captions; add `&t=<seconds>s` to the link to start further in. A YouTube playlist link comes back as its videos in order, with their links.",
             json!({ "url": { "type": "string" } }),
             &["url"],
+        ),
+        tool(
+            "video_search",
+            "Search YouTube. Returns numbered videos with their links, channels, lengths, views and ages. A listing is not evidence of what a video says: read it with page_fetch before you cite or recommend it.",
+            json!({ "query": { "type": "string" } }),
+            &["query"],
         ),
         tool(
             "source_outline",
@@ -745,7 +779,7 @@ pub fn researcher_tools() -> Vec<ToolSpec> {
                         "type": "object",
                         "properties": {
                             "name": { "type": "string" },
-                            "url": { "type": "string" },
+                            "url": { "type": "string", "description": "For a video, its link at the time worth starting from (`&t=250s`)." },
                             "kind": {
                                 "type": "string",
                                 "enum": ["ask", "discussion", "reference"]

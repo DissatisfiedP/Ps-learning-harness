@@ -424,6 +424,12 @@ impl Harness {
         if message_send {
             flags.insert("message_send".to_owned());
         }
+        // With a TwelveLabs key set, the tutor may have a video watched for
+        // what it shows (`video.rs`), while it measures and teaches.
+        let video = matches!(phase, Phase::Measure | Phase::Teach) && self.video_on();
+        if video {
+            flags.insert("video".to_owned());
+        }
         let workspace = lock(&self.workspaces).get(session_id).is_some();
         if workspace {
             flags.insert("workspace".to_owned());
@@ -583,6 +589,9 @@ impl Harness {
         let mut tools = tools::tutor_tools(phase, workspace);
         if message_send {
             tools.push(tools::message_send());
+        }
+        if video {
+            tools.push(tools::video_watch(true));
         }
         if matches!(phase, Phase::Measure | Phase::Teach) {
             tools.extend(plugin_tools);
@@ -1028,6 +1037,7 @@ impl Harness {
             "verdict_record" => self.verdict_record(session_id, &ops, args),
             "probe_done" => self.probe_done(session_id, &ops, &state, args),
             "research_request" => self.research_request(session_id, args),
+            "video_watch" => self.video_request(session_id, args),
             "plan_change_request" => self.plan_change_request(session_id, args),
             "plugin_request" => self.plugin_request(session_id, &state, args),
             "plugin_search" => Ok(match req_str(args, "query") {
@@ -1496,6 +1506,26 @@ impl Harness {
         )?;
         Ok(done(format!(
             "Research started (job {job}). The brief will arrive as a message; keep going meanwhile."
+        )))
+    }
+
+    /// The tutor's `video_watch`: checked here, run as a background job
+    /// whose notes arrive as a message (`jobs.rs`, kind `video`).
+    fn video_request(self: &Arc<Self>, session_id: &str, args: &Value) -> Result<Exec, Error> {
+        let name = "video_watch";
+        if !self.video_on() {
+            return Ok(refuse(
+                name,
+                "video analysis is off: no TwelveLabs key is set in Settings → Video",
+            ));
+        }
+        let question = match crate::video::check(args, &self.web) {
+            Ok(question) => question,
+            Err(e) => return Ok(refuse(name, e)),
+        };
+        let job = self.spawn_job(session_id, "video", args.clone(), &clip(&question, 160))?;
+        Ok(done(format!(
+            "The video is being fetched and watched (job {job}); that takes minutes. The notes will arrive as a `[video notes]` message; keep going meanwhile."
         )))
     }
 

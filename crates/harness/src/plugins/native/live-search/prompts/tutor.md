@@ -3,7 +3,7 @@
 You can search directly while teaching, and see the results yourself.
 
 - `live_search_web { query, recency? }` returns titles, URLs and snippets.
-- `live_search_fetch { url }` returns a public page's readable text.
+- `live_search_fetch { url }` returns a public page's readable text. A YouTube video link returns what is said in the video, tagged by time (`[4:10]`), from its captions: the words only, not what it shows.
 - `live_search_images { query, count? }` returns up to `count` (default 4, at most 6) images as one numbered figure, with each image's caption, source page and credit as text. Place the figure where it helps; say which numbers to look at.
 
 Rules:
