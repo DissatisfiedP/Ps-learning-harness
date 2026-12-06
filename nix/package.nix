@@ -21,6 +21,9 @@
   librsvg,
   glib-networking,
   xdg-utils,
+  yt-dlp,
+  ffmpeg-headless,
+  quickjs-ng,
 }:
 let
   desktop = import ./desktop-item.nix { inherit makeDesktopItem; };
@@ -73,9 +76,21 @@ rustPlatform.buildRustPackage {
   desktopItems = [ desktop.desktopItem ];
   postInstall = desktop.installIcon;
   # Links and sign-in pages open through xdg-open (tauri-plugin-opener): the
-  # user's own when there is one, this one otherwise.
+  # user's own when there is one, this one otherwise. The same for what
+  # downloads a YouTube video to be watched (docs/video.md §6): yt-dlp,
+  # ffmpeg to join picture and sound, and QuickJS-NG (qjs) for yt-dlp to run
+  # YouTube's player script in. A yt-dlp in the user's own PATH comes first,
+  # which matters: YouTube changes, and this one is as old as the nixpkgs
+  # the flake follows.
   preFixup = ''
-    gappsWrapperArgs+=(--suffix PATH : ${lib.makeBinPath [ xdg-utils ]})
+    gappsWrapperArgs+=(--suffix PATH : ${
+      lib.makeBinPath [
+        xdg-utils
+        yt-dlp
+        ffmpeg-headless
+        quickjs-ng
+      ]
+    })
   '';
 
   meta = {

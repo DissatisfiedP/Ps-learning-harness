@@ -14,9 +14,11 @@
 //!    (device-local) maps it to the asset in the learner's TwelveLabs
 //!    account, which is checked to still be there.
 //! 3. Otherwise the learner's rules ([`VideoRules`], Settings → Video) are
-//!    applied, the video is downloaded into `<config>/video/` (YouTube's
-//!    360p file with picture and sound together; a direct link as it is),
-//!    uploaded, and the download is deleted.
+//!    applied, the video is downloaded into `<config>/video/`, uploaded,
+//!    and the download is deleted. A YouTube video comes through yt-dlp at
+//!    up to 720p when that is installed (`ytdlp.rs`), and otherwise, or
+//!    when yt-dlp fails, as YouTube's 360p file with picture and sound
+//!    together; a direct link comes as it is.
 //! 4. The model is asked, over the whole video or the part named.
 //!
 //! The upload stays in the learner's account until they delete it there.
@@ -32,6 +34,7 @@ use serde_json::Value;
 use crate::config::{read_json, write_json};
 use crate::web::{save, GuardedClient, Stopped};
 use crate::youtube::{self, clock};
+use crate::ytdlp::{self, NoChoice, Tools};
 use crate::{lock, now_iso, Error, Harness};
 
 const DIR: &str = "video";
@@ -198,6 +201,9 @@ struct Kept {
     asset_id: String,
     title: String,
     seconds: u64,
+    /// The picture's height as it was sent, when the app chose it.
+    #[serde(default)]
+    height: Option<u64>,
     at: String,
 }
 
@@ -215,13 +221,38 @@ fn today() -> String {
     now_iso().chars().take(10).collect()
 }
 
-/// A download that is deleted when it goes out of scope, uploaded or not.
-struct Download(PathBuf);
+/// A download that is deleted when it goes out of scope, uploaded or not:
+/// the file, and the folder yt-dlp worked in when it made the file.
+struct Download {
+    file: PathBuf,
+    folder: Option<PathBuf>,
+}
 
 impl Drop for Download {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.file);
+        if let Some(folder) = &self.folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
     }
+}
+
+/// A video on this device, ready to upload.
+struct Fetched {
+    held: Download,
+    title: String,
+    /// 0 when the source doesn't say.
+    seconds: u64,
+    mime: String,
+    height: Option<u64>,
+}
+
+/// Why yt-dlp brought no video.
+enum Through {
+    /// A rule of the learner's stops this video however it is fetched.
+    Refused(String),
+    /// yt-dlp itself failed; the app's own downloader may still work.
+    Failed(String),
 }
 
 fn megabytes(bytes: u64) -> u64 {
@@ -234,7 +265,7 @@ static UPLOADS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What a watch needs: the two HTTP clients (the guarded one for anything a
 /// model named, the plain one for the service), the service, the learner's
-/// rules and where YouTube's interface is.
+/// rules, where YouTube's interface is, and yt-dlp when it is installed.
 pub(crate) struct Watcher<'a> {
     pub web: &'a GuardedClient,
     pub client: &'a Client,
@@ -242,6 +273,7 @@ pub(crate) struct Watcher<'a> {
     pub config_dir: &'a Path,
     pub rules: VideoRules,
     pub youtube: &'a str,
+    pub tools: Option<&'a Tools>,
 }
 
 impl Watcher<'_> {
@@ -275,30 +307,102 @@ impl Watcher<'_> {
         }
     }
 
-    /// Download the video into a file that deletes itself. Returns the
-    /// file, the video's title, its length when the source says it, and its
-    /// media type.
-    async fn download(&self, source: &Source) -> Result<(Download, String, u64, String), String> {
+    /// A YouTube video through yt-dlp: asked about, checked against the
+    /// rules, then the sharpest file that fits the size rule.
+    async fn through_ytdlp(&self, tools: &Tools, id: &str, dir: &Path) -> Result<Fetched, Through> {
+        let folder = dir.join(ulid::Ulid::new().to_string());
+        let held = Download {
+            file: folder.join(ytdlp::FILE),
+            folder: Some(folder.clone()),
+        };
+        let made = tokio::fs::create_dir_all(&folder).await;
+        made.map_err(|e| Through::Failed(format!("no folder for yt-dlp ({e})")))?;
+        let probe = ytdlp::probe(tools, id, &folder)
+            .await
+            .map_err(Through::Failed)?;
+        if probe.seconds > self.rules.max_seconds() {
+            return Err(Through::Refused(self.too_long(probe.seconds)));
+        }
+        let max = self.rules.max_bytes();
+        let choice = match probe.choose(max, tools.ffmpeg.is_some()) {
+            Ok(choice) => choice,
+            Err(NoChoice::TooLarge(bytes)) => {
+                return Err(Through::Refused(self.too_large(Some(bytes))))
+            }
+            Err(NoChoice::Nothing) => {
+                return Err(Through::Failed(
+                    "yt-dlp lists no file of this video that can be sent".into(),
+                ))
+            }
+        };
+        let file = ytdlp::fetch(tools, &folder, &choice, max)
+            .await
+            .map_err(Through::Failed)?;
+        // The sizes YouTube states are estimates for some files.
+        let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
+        if bytes > max {
+            return Err(Through::Refused(self.too_large(Some(bytes))));
+        }
+        Ok(Fetched {
+            held,
+            title: probe.title,
+            seconds: probe.seconds,
+            mime: "video/mp4".into(),
+            height: Some(choice.height),
+        })
+    }
+
+    /// Download the video into a file that deletes itself.
+    async fn download(&self, source: &Source) -> Result<Fetched, String> {
         let dir = self.config_dir.join(DIR);
         let unwritable =
             |e: std::io::Error| format!("the video can't be saved on this device ({e})");
         tokio::fs::create_dir_all(&dir).await.map_err(unwritable)?;
-        let held = Download(dir.join(format!("{}.part", ulid::Ulid::new())));
+        let held = Download {
+            file: dir.join(format!("{}.part", ulid::Ulid::new())),
+            folder: None,
+        };
         let max = self.rules.max_bytes();
         match source {
             Source::YouTube(id) => {
-                let stream = youtube::stream(self.web, id, self.youtube).await?;
+                let mut tried = None;
+                if let Some(tools) = self.tools {
+                    match self.through_ytdlp(tools, id, &dir).await {
+                        Ok(fetched) => return Ok(fetched),
+                        Err(Through::Refused(why)) => return Err(why),
+                        Err(Through::Failed(why)) => {
+                            tracing::warn!("video {id}: {why}; the app's own downloader is used");
+                            tried = Some(why);
+                        }
+                    }
+                }
+                // Both failed: the model is told both reasons.
+                let both = |why: String| match &tried {
+                    Some(first) => format!("{why} (yt-dlp was tried first: {first})"),
+                    None => why,
+                };
+                let stream = youtube::stream(self.web, id, self.youtube)
+                    .await
+                    .map_err(both)?;
                 if stream.seconds > self.rules.max_seconds() {
                     return Err(self.too_long(stream.seconds));
                 }
                 if stream.bytes > max {
                     return Err(self.too_large(Some(stream.bytes)));
                 }
-                let mut file = tokio::fs::File::create(&held.0).await.map_err(unwritable)?;
+                let mut file = tokio::fs::File::create(&held.file)
+                    .await
+                    .map_err(unwritable)?;
                 youtube::fetch(self.web, &stream.url, &mut file, max)
                     .await
-                    .map_err(|why| self.stopped(why))?;
-                Ok((held, stream.title, stream.seconds, "video/mp4".into()))
+                    .map_err(|why| both(self.stopped(why)))?;
+                Ok(Fetched {
+                    held,
+                    title: stream.title,
+                    seconds: stream.seconds,
+                    mime: "video/mp4".into(),
+                    height: Some(stream.height),
+                })
             }
             Source::File(url) => {
                 let (resp, content_type) = self.web.open(url, None).await?;
@@ -322,11 +426,19 @@ impl Watcher<'_> {
                 } else {
                     content_type
                 };
-                let mut file = tokio::fs::File::create(&held.0).await.map_err(unwritable)?;
+                let mut file = tokio::fs::File::create(&held.file)
+                    .await
+                    .map_err(unwritable)?;
                 save(resp, &mut file, max)
                     .await
                     .map_err(|why| self.stopped(why))?;
-                Ok((held, title, 0, mime))
+                Ok(Fetched {
+                    held,
+                    title,
+                    seconds: 0,
+                    mime,
+                    height: None,
+                })
             }
         }
     }
@@ -354,7 +466,13 @@ impl Watcher<'_> {
                 self.rules.per_day
             ));
         }
-        let (held, title, mut seconds, mime) = self.download(source).await?;
+        let Fetched {
+            held,
+            title,
+            mut seconds,
+            mime,
+            height,
+        } = self.download(source).await?;
         let name = match source {
             Source::YouTube(id) => format!("{id}.mp4"),
             Source::File(_) => title.clone(),
@@ -362,7 +480,7 @@ impl Watcher<'_> {
         let Asset {
             id,
             seconds: measured,
-        } = providers::video::upload(self.client, self.service, &held.0, &name, &mime)
+        } = providers::video::upload(self.client, self.service, &held.file, &name, &mime)
             .await
             .map_err(|e| e.to_string())?;
         drop(held);
@@ -379,6 +497,7 @@ impl Watcher<'_> {
             asset_id: id,
             title,
             seconds,
+            height,
             at: now_iso(),
         };
         ledger.assets.insert(key, kept.clone());
@@ -423,6 +542,10 @@ impl Watcher<'_> {
         let mut out = format!("Video: {} ({})", kept.title, source.link());
         if kept.seconds > 0 {
             out.push_str(&format!(", {} long", clock(kept.seconds)));
+        }
+        // The model that asked should know how sharp a picture was read.
+        if let Some(height) = kept.height {
+            out.push_str(&format!(", sent at {height}p"));
         }
         let part = match (ask.from, to) {
             (None, None) => "the whole video".to_owned(),
@@ -473,6 +596,7 @@ impl Harness {
             .video_endpoint(&credential, self.base_url(provider).as_deref())
             .map_err(|e| e.to_string())?;
         let rules = lock(&self.config).settings.video.clamped();
+        let tools = Tools::find();
         let watcher = Watcher {
             web: &self.web,
             client: &self.client,
@@ -480,8 +604,15 @@ impl Harness {
             config_dir: &self.config_dir,
             rules,
             youtube: youtube::API,
+            tools: tools.as_ref(),
         };
         watcher.watch(args).await
+    }
+
+    /// What this device downloads YouTube videos with (Settings → Video).
+    /// Runs `yt-dlp --version`, so it blocks for about a second.
+    pub fn video_downloader(&self) -> ytdlp::Downloader {
+        Tools::status()
     }
 
     /// Save the learner's video rules (Settings → Video), brought inside
@@ -559,6 +690,9 @@ mod tests {
         web: GuardedClient,
         client: Client,
         service: VideoEndpoint,
+        /// Where the app's own downloader asks YouTube.
+        youtube: String,
+        tools: Option<Tools>,
     }
 
     impl Stand {
@@ -570,12 +704,14 @@ mod tests {
                 .unwrap();
             service.poll = Duration::from_millis(1);
             Self {
-                base,
+                youtube: base.clone(),
                 seen,
                 config: config(name),
                 web: web(),
                 client: Client::new(),
                 service,
+                tools: None,
+                base,
             }
         }
 
@@ -586,7 +722,8 @@ mod tests {
                 service: &self.service,
                 config_dir: &self.config,
                 rules,
-                youtube: &self.base,
+                youtube: &self.youtube,
+                tools: self.tools.as_ref(),
             };
             watcher.watch(&args).await
         }
@@ -615,7 +752,7 @@ mod tests {
         assert_eq!(
             notes,
             format!(
-                "Video: Negative Feedback in Op-Amps (https://www.youtube.com/watch?v=B_V9fF7tqn0), 2:45 long.\n\
+                "Video: Negative Feedback in Op-Amps (https://www.youtube.com/watch?v=B_V9fF7tqn0), 2:45 long, sent at 360p.\n\
                  Watched by TwelveLabs (pegasus1.6): 0:40 to 2:30.\n\
                  Asked: Where is the probe when the output settles?\n\n{ANSWER}\n\n\
                  A model watched this. It can be wrong about what it saw, and what it reports as said is not a quotation: quote speech from the captions."
@@ -693,6 +830,126 @@ mod tests {
             "{err}"
         );
         assert!(stand.asked().is_empty());
+        let _ = std::fs::remove_dir_all(&stand.config);
+    }
+
+    /// A program standing in for yt-dlp. Asked about a video it writes
+    /// `ytdlp::fixtures::info()`; asked to download it runs `download`
+    /// (shell, with `$base` the output path without its ending). Every
+    /// call's arguments go to `<config>/calls`.
+    #[cfg(unix)]
+    fn stand_in(stand: &mut Stand, download: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let info = stand.config.join("info.json");
+        std::fs::write(&info, ytdlp::fixtures::info().to_string()).unwrap();
+        let program = stand.config.join("yt-dlp");
+        let script = format!(
+            "#!/bin/sh\nprobe=0\nprev=\nfor a in \"$@\"; do\n  [ \"$prev\" = -o ] && out=\"$a\"\n  [ \"$a\" = --skip-download ] && probe=1\n  prev=\"$a\"\ndone\necho \"$@\" >> '{calls}'\nbase=\"${{out%.*}}\"\nif [ $probe = 1 ]; then cp '{info}' \"$base.info.json\"; exit 0; fi\n{download}\n",
+            calls = stand.config.join("calls").display(),
+            info = info.display(),
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand.tools = Some(Tools {
+            ytdlp: program,
+            ffmpeg: Some("ffmpeg".into()),
+            js: None,
+        });
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn with_yt_dlp_a_sharper_video_is_sent_inside_the_same_rules() {
+        let mut stand = Stand::new("ytdlp", 0);
+        stand_in(&mut stand, "printf 'a sharper video' > \"$base.mp4\"");
+        let video = "https://youtu.be/B_V9fF7tqn0";
+        // Twenty minutes by yt-dlp's account: over a ten-minute rule, and
+        // nothing is downloaded by either downloader.
+        let short = VideoRules {
+            max_minutes: 10,
+            ..VideoRules::default()
+        };
+        let err = stand.watch(short, ask(video)).await.unwrap_err();
+        assert_eq!(
+            err,
+            "the video is 20:00 long, over the 10-minute limit set in Settings → Video"
+        );
+        // Its smallest file is 40 MB: over a 30 MB rule.
+        let small = VideoRules {
+            max_mb: 30,
+            ..VideoRules::default()
+        };
+        let err = stand.watch(small, ask(video)).await.unwrap_err();
+        assert_eq!(
+            err,
+            "the video is 40 MB, over the 30 MB limit set in Settings → Video"
+        );
+        assert!(stand.asked().is_empty());
+        let calls = std::fs::read_to_string(stand.config.join("calls")).unwrap();
+        assert!(!calls.contains("--load-info-json"), "{calls}");
+
+        // Within the rules: the 720p picture with the lecture's own sound
+        // is what is uploaded, YouTube's player is never asked, and the
+        // notes say how sharp a picture the model read.
+        let notes = stand
+            .watch(VideoRules::default(), ask(video))
+            .await
+            .unwrap();
+        assert!(
+            notes.starts_with("Video: Negative Feedback in Op-Amps (https://www.youtube.com/watch?v=B_V9fF7tqn0), 2:45 long, sent at 720p.\n"),
+            "{notes}"
+        );
+        let seen = stand.seen.lock().unwrap().clone();
+        assert_eq!(seen[0].0, "/tl/assets");
+        assert!(seen[0].1.contains("a sharper video"), "{}", seen[0].1);
+        let calls = std::fs::read_to_string(stand.config.join("calls")).unwrap();
+        let download = calls.lines().last().unwrap();
+        assert!(download.contains("-f 136+140 "), "{download}");
+        // yt-dlp is given the link built from the id, never the model's.
+        assert!(
+            calls.contains(" https://www.youtube.com/watch?v=B_V9fF7tqn0\n"),
+            "{calls}"
+        );
+        assert!(!calls.contains("youtu.be"), "{calls}");
+        // The folder it worked in is gone.
+        let kept: Vec<_> = std::fs::read_dir(stand.config.join(DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(kept, [LEDGER]);
+        let _ = std::fs::remove_dir_all(&stand.config);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn when_yt_dlp_fails_the_apps_own_downloader_is_used() {
+        let mut stand = Stand::new("fallback", 0);
+        let refused =
+            "echo 'ERROR: [youtube] B_V9fF7tqn0: Sign in to confirm you are not a bot' >&2; exit 1";
+        stand_in(&mut stand, refused);
+        let video = "https://youtu.be/B_V9fF7tqn0";
+        let notes = stand
+            .watch(VideoRules::default(), ask(video))
+            .await
+            .unwrap();
+        assert!(notes.contains(", sent at 360p.\n"), "{notes}");
+        let asked = stand.asked();
+        assert_eq!(asked[..3], ["/player", "/file.mp4", "/tl/assets"]);
+
+        // Both fail (another video, YouTube's player not answering): the
+        // model is told why by both.
+        stand.youtube = format!("{}/gone", stand.base);
+        let other = "https://youtu.be/dQw4w9WgXcQ";
+        let err = stand
+            .watch(VideoRules::default(), ask(other))
+            .await
+            .unwrap_err();
+        assert!(
+            err.ends_with("(yt-dlp was tried first: yt-dlp says: [youtube] B_V9fF7tqn0: Sign in to confirm you are not a bot)"),
+            "{err}"
+        );
+        let left = std::fs::read_dir(stand.config.join(DIR)).unwrap().count();
+        assert_eq!(left, 1, "only the ledger");
         let _ = std::fs::remove_dir_all(&stand.config);
     }
 

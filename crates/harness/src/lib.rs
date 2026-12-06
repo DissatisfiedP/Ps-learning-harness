@@ -38,6 +38,7 @@ pub mod video;
 mod web;
 mod workspace;
 mod youtube;
+mod ytdlp;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,7 @@ pub use sync::{
     ConflictPath, SyncConfig, SyncReport, SyncStatus, WebdavConfig, WebdavReport, WebdavStatus,
 };
 pub use video::VideoRules;
+pub use ytdlp::Downloader as VideoDownloader;
 
 const LOGIN_POLL: Duration = Duration::from_millis(1500);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);

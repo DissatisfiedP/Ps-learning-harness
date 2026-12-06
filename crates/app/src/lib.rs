@@ -24,7 +24,7 @@ use harness::providers::{ModelInfo, ProviderId};
 use harness::{
     AgentEvent, Coalescer, DictationChoice, DictationStart, Envelope, Harness, KnowledgeMap, Mode,
     ModelChoice, ModelRole, ProviderStatus, RemovedPlugin, RoleInfo, RoleTestResult,
-    RoleUsageEntry, Session, SessionState, SessionSummary, Settings, VideoRules,
+    RoleUsageEntry, Session, SessionState, SessionSummary, Settings, VideoDownloader, VideoRules,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::webview::{PermissionKind, PermissionResponse};
@@ -870,6 +870,15 @@ async fn set_video_rules(h: H<'_>, rules: VideoRules) -> Result<VideoRules> {
     blocking(&h, move |h| h.set_video_rules(rules)).await
 }
 
+/// What this device downloads YouTube videos with: yt-dlp's version when
+/// it is installed, and whether ffmpeg and QuickJS-NG are (docs/video.md
+/// §6). Looked up when Settings opens, since the learner may have installed
+/// one since.
+#[tauri::command]
+async fn video_downloader(h: H<'_>) -> Result<VideoDownloader> {
+    blocking(&h, |h| Ok(h.video_downloader())).await
+}
+
 // ---- dictation (docs/dictation.md) ---------------------------------------------
 
 /// Chooses the dictation service, or turns dictation off with `null`.
@@ -1356,6 +1365,7 @@ pub fn run() {
             reminders::reminders_sync,
             set_dictation,
             set_video_rules,
+            video_downloader,
             dictation_start,
             dictation_audio,
             dictation_finish,

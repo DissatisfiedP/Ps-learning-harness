@@ -22,6 +22,9 @@
   libsoup_3,
   glib-networking,
   xdg-utils,
+  yt-dlp,
+  ffmpeg-headless,
+  quickjs-ng,
 }:
 let
   desktop = import ./desktop-item.nix { inherit makeDesktopItem; };
@@ -56,9 +59,18 @@ stdenv.mkDerivation {
 
   desktopItems = [ desktop.desktopItem ];
   # Links and sign-in pages open through xdg-open (tauri-plugin-opener): the
-  # user's own when there is one, this one otherwise.
+  # user's own when there is one, this one otherwise. The same for yt-dlp,
+  # ffmpeg and QuickJS-NG (qjs), which download a YouTube video to be watched
+  # (docs/video.md §6).
   preFixup = ''
-    gappsWrapperArgs+=(--suffix PATH : ${lib.makeBinPath [ xdg-utils ]})
+    gappsWrapperArgs+=(--suffix PATH : ${
+      lib.makeBinPath [
+        xdg-utils
+        yt-dlp
+        ffmpeg-headless
+        quickjs-ng
+      ]
+    })
   '';
 
   installPhase = ''

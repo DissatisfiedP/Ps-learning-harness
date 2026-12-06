@@ -309,16 +309,18 @@ async fn details(client: &GuardedClient, id: &str, api: &str) -> Result<Details,
     })
 }
 
-/// A video as one file with picture and sound together, the only kind a
-/// video model can be sent without a muxer. YouTube keeps one such file
-/// per video, at 360p; sharper pictures come as separate picture and sound
-/// streams, which are not used.
+/// A video as one file with picture and sound together, which is all this
+/// module downloads. YouTube keeps one such file per video, at 360p;
+/// sharper pictures come as separate picture and sound streams, which
+/// `ytdlp.rs` fetches and joins when yt-dlp and ffmpeg are installed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stream {
     /// Where the file is, for this device's address and a few hours.
     pub url: String,
     pub title: String,
     pub seconds: u64,
+    /// The picture's height in lines.
+    pub height: u64,
     /// Its size as the player's answer gives or implies it (bit rate times
     /// length); the download learns the exact one.
     pub bytes: u64,
@@ -350,6 +352,7 @@ pub(crate) async fn stream(client: &GuardedClient, id: &str, api: &str) -> Resul
         url: format["url"].as_str().unwrap_or_default().to_owned(),
         title: text("/videoDetails/title").ok_or(CHANGED)?.to_owned(),
         seconds,
+        height: number("height").unwrap_or(0),
         bytes: number("contentLength")
             .unwrap_or_else(|| number("bitrate").unwrap_or(0) / 8 * seconds),
     })
