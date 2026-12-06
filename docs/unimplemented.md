@@ -50,8 +50,10 @@ built, except the items below. What remains is mostly **proof**, not code.
   fetched whole.
 - **Video analysis has never called its service** (`docs/video.md` §7, added 2026-12-06). The TwelveLabs requests
   are written from its documentation and proven against local servers that play its part; no key was tried, so no
-  video has been uploaded or asked about. The download of a video from YouTube ran for real. No model has used
-  `video_watch`, so whether it is kept for questions the picture answers is unknown.
+  video has been uploaded or asked about. The download of a video from YouTube ran for real, by the app itself and
+  through yt-dlp, on one Linux machine on one day; yt-dlp was run from the module's functions, and inside a whole
+  `video_watch` only a stand-in program has run. No model has used `video_watch`, so whether it is kept for
+  questions the picture answers is unknown.
 
 ## 2. Designed, not built
 

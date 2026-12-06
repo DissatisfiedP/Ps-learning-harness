@@ -1974,6 +1974,15 @@ change, with "Saving…" → "Saved." or the error beside it; a failed save puts
   | `"env"` | "Connected. The key comes from ⟨envVar⟩." (`TWELVELABS_API_KEY`); no field and no button |
 
   "Save key" (or Enter in the field) writes `save_api_key({ provider, key })`: "Saving…" → "⟨name⟩ connected." ("TwelveLabs connected."), or the error in `--danger`. With the field empty nothing is sent: "Paste a key first." and focus goes to the field. "Remove key" writes `remove_credential({ provider })`. The control that had focus is replaced by the change, so focus moves to "Remove key" after a save and to the field after a removal.
+- **Downloader.** One help line (`#video-downloader`) under the key says what downloads a YouTube video on this device. It is written from `video_downloader()` (`{ ytdlp: version | null, ffmpeg, js, maxHeight }`), asked for each time Settings opens, since the learner may have installed a program since:
+
+  | Installed | Line |
+  |---|---|
+  | no yt-dlp | "YouTube videos are downloaded by the app itself, at 360p. With yt-dlp, ffmpeg and QuickJS-NG (qjs) installed they are downloaded at up to 720p." |
+  | yt-dlp, no ffmpeg | "YouTube videos are downloaded with yt-dlp ⟨version⟩ at 360p: ffmpeg isn't installed, and a sharper picture has to be joined with its sound. When yt-dlp fails, the app downloads the video itself at 360p." |
+  | yt-dlp and ffmpeg | "YouTube videos are downloaded with yt-dlp ⟨version⟩, at up to 720p. When yt-dlp fails, the app downloads the video itself at 360p." With no `qjs`, the sentence "QuickJS-NG (qjs) isn't installed: yt-dlp needs it, or Deno, to see every file YouTube offers." comes between the two. |
+
+  yt-dlp's version is its release date. When that is more than 90 days ago (the age at which yt-dlp itself starts to warn), the line ends "This yt-dlp is more than 90 days old. YouTube changes often: update it when downloads start to fail." The line is information, not a control: nothing in the app installs or updates the programs. It stays hidden when the command fails.
 - **Rules** (`get_settings().video`), shown and editable with or without a key. Three number fields, each with one help line:
 
   | Field | Range | Help line |

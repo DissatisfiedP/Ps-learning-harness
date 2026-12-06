@@ -959,7 +959,7 @@ A "what comes next?" inside a procedure's worked example still gets one attempt.
 |---|---|---|
 | Leave videos as links the learner opens | Nothing to maintain | No agent can read, check or cite what a video says; the researcher recommends by title |
 | YouTube Data API with the learner's own key | Documented and stable for search and playlists | A Google Cloud key per learner; about 100 searches a day by default; it refuses to download the captions of a video the key's owner can't edit, so the one part that matters is not there (third-party reports found by search on 2026-12-06; Google's pages not read) |
-| Run `yt-dlp` | Maintained against YouTube's changes | A second program to install and keep current; none on a phone |
+| Run `yt-dlp` for the captions too | Maintained against YouTube's changes | A second program to install and keep current; none on a phone. It is used for the part the app's own requests do badly, downloading a video to be watched (`docs/video.md` §6), and only when it is installed |
 | Download the audio and transcribe it with the dictation services (`docs/dictation.md`) | Works without captions; better text than automatic captions | Megabytes of audio and a transcription call per video; downloading streams is what YouTube guards with the browser-made token the caption links already need **[inference]** |
 | Play the video in the lesson | The learner never leaves; a check can follow a clip directly | See "Not built" |
 | **Read captions through YouTube's own interface, no key** (chosen) | Works with nothing set up, on every platform the app runs on; one small module | Undocumented, so it will need repair; words only |

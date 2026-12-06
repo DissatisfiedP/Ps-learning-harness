@@ -106,8 +106,10 @@ need WebKitGTK 4.1 (~840 MB with its dependencies, from cache.nixos.org).
 - Scanned pages have no text (no OCR); `.doc`, `.xls`, `.ppt` and iWork files are skipped.
 - A YouTube playlist is imported as captions only: what a video shows is not read, automatic
   captions mishear terms, and a video without captions gives its description alone.
-- A video sent to be watched is downloaded from YouTube at 360p (or from a direct link to a
-  file), at most 200 MB and two hours, and stays in your TwelveLabs account afterwards.
+- A video sent to be watched is downloaded from YouTube at up to 720p when `yt-dlp`, `ffmpeg`
+  and QuickJS-NG (`qjs`) are installed (the Nix package brings them), and at 360p by the app
+  itself otherwise. It can be at most 200 MB and two hours, and it stays in your TwelveLabs
+  account afterwards.
 - Folders cannot be picked on mobile, so workspaces, reference libraries and image sets can
   only be imported on desktop.
 - The macOS build is not notarized: run
