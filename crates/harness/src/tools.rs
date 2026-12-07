@@ -422,10 +422,14 @@ pub struct TutorOptions {
     /// A workspace folder is attached to the session (`workspace_write`).
     pub workspace: bool,
     /// The drawing format is offered (`Harness::draw_available`): `draw` in
-    /// `question_ask.format` with `rubric` and `figure`, `criteria` on
-    /// `verdict_record`, and the two web image tools ([`image_tools`]) in
-    /// Measure and Teach. Off, none of them is in the schemas.
+    /// `question_ask.format` with `rubric` and `figure`, and `criteria` on
+    /// `verdict_record`. Off, none of them is in the schemas.
     pub draw: bool,
+    /// The two web image tools ([`image_tools`]) are offered in Measure and
+    /// Teach (`Harness::images_available`): the model is not known to be
+    /// blind. Wider than `draw`: a picture can be shown where none can be
+    /// drawn on.
+    pub images: bool,
     /// A drawing the learner sent still waits for its verdict. `criteria`
     /// is then on `verdict_record` even with `draw` off: the pad can go
     /// away after the drawing is sent (the window shrank, the session was
@@ -438,6 +442,7 @@ impl TutorOptions {
     pub const ALL: Self = Self {
         workspace: true,
         draw: true,
+        images: true,
         drawing_owed: true,
     };
 
@@ -547,7 +552,7 @@ pub fn tutor_tools(phase: Phase, options: TutorOptions) -> Vec<ToolSpec> {
         Phase::Close => t.push(session_end()),
         Phase::Plan | Phase::AwaitApproval => {}
     }
-    if options.draw && matches!(phase, Phase::Measure | Phase::Teach) {
+    if options.images && matches!(phase, Phase::Measure | Phase::Teach) {
         t.extend(image_tools());
     }
     t
@@ -577,9 +582,12 @@ pub(crate) fn is_core_tutor_tool(name: &str) -> bool {
 pub struct CoachOptions {
     /// The drawing problem type is offered: a one-at-a-time session, and
     /// `Harness::draw_available`. Adds `draw` to `problem_commit.type` with
-    /// its `figure`, `criteria` to `problem_conclude`, and the two web image
-    /// tools ([`image_tools`]). Off, none of them is in the schemas.
+    /// its `figure`, and `criteria` to `problem_conclude`. Off, none of
+    /// them is in the schemas.
     pub draw: bool,
+    /// The two web image tools ([`image_tools`]) are offered
+    /// (`Harness::images_available`), in every format but a card deck.
+    pub images: bool,
     /// A card deck: `cards_commit` and `cards_grade` take the place of
     /// `problem_commit` and `problem_conclude`.
     pub cards: bool,
@@ -593,12 +601,14 @@ impl CoachOptions {
     /// A one-at-a-time session with the drawing type offered.
     pub const DRAW: Self = Self {
         draw: true,
+        images: true,
         cards: false,
         drawing_owed: false,
     };
     /// A card deck.
     pub const CARDS: Self = Self {
         draw: false,
+        images: false,
         cards: true,
         drawing_owed: false,
     };
@@ -614,7 +624,7 @@ pub fn coach_tools(options: CoachOptions) -> Vec<ToolSpec> {
     } else {
         problem_tools(options.draw, options.draw || options.drawing_owed)
     };
-    if options.draw && !options.cards {
+    if options.images && !options.cards {
         t.extend(image_tools());
     }
     t.push(research_request());
@@ -658,16 +668,17 @@ fn card_tools() -> Vec<ToolSpec> {
 }
 
 /// `image_search` and `image_show` (`images.rs`): a real picture from the
-/// web for the learner to draw on. Offered exactly where the drawing format
-/// is ([`TutorOptions::draw`], [`CoachOptions::draw`]): the picture is
-/// there to be marked, and choosing it takes a model that can see.
+/// web for the learner to look at, or, in a drawing question, to draw on.
+/// Offered to the tutor and the coach while the model is not known to be
+/// blind ([`TutorOptions::images`], [`CoachOptions::images`]): choosing a
+/// picture takes looking at the candidates.
 fn image_tools() -> [ToolSpec; 2] {
     use crate::images::{CANDIDATES, SEARCHES_PER_TURN, SEARCH_TOOL, SHOW_TOOL};
     [
         tool(
             SEARCH_TOOL,
             &format!(
-                "Search the web for a real picture (a photograph, a scan, a published diagram) when the task is to find, mark, label or correct something on it. Returns up to {CANDIDATES} candidates to you alone: each picture, with the caption, source page and credit its source reports. The learner is shown nothing. At most {SEARCHES_PER_TURN} searches a turn. Look at the pictures, then show one with {SHOW_TOOL}."
+                "Search the web for a real picture (a photograph, a scan, a specimen, a published diagram) to show the learner: to look at, or to find, mark, label or correct something on. Returns up to {CANDIDATES} candidates to you alone: each picture, with the caption, source page and credit its source reports. The learner is shown nothing. At most {SEARCHES_PER_TURN} searches a turn. Look at the pictures, then show one with {SHOW_TOOL}."
             ),
             json!({ "query": { "type": "string", "description": "What to find, named as its source would name it, in a few words: `human heart anatomy diagram`, `Wheatstone bridge circuit`." } }),
             &["query"],
@@ -2110,22 +2121,24 @@ mod tests {
         assert!(conclude["properties"].get("criteria").is_some());
     }
 
-    /// A picture to draw on is only of use where a drawing can be asked
-    /// for, and choosing one takes a model that can see. So the two image
-    /// tools, and the coach's `figure`, come and go with the drawing format
-    /// and reach no other agent.
+    /// Choosing a picture takes a model that can look at the candidates,
+    /// and showing one takes nothing else. So the two image tools go to the
+    /// tutor and the coach with their own option, with or without the
+    /// drawing format, and reach no other agent, no closing phase and no
+    /// card deck. The coach's `figure`, which is for drawing on, still
+    /// comes with `draw`.
     #[test]
-    fn the_image_tools_come_with_the_drawing_format_and_reach_no_other_agent() {
+    fn the_image_tools_follow_their_own_option_and_reach_no_other_agent() {
         let has = |tools: &[ToolSpec]| {
             let search = tools.iter().any(|t| t.name == "image_search");
             let show = tools.iter().any(|t| t.name == "image_show");
             assert_eq!(search, show, "one image tool without the other");
             search
         };
-        // A drawing that still waits for its verdict keeps `criteria`, but
-        // no new drawing can be asked for, so no image is searched for.
-        let owed = TutorOptions {
-            drawing_owed: true,
+        // No pad, so no drawing, and a model that can see: a picture can
+        // still be shown.
+        let shown_only = TutorOptions {
+            images: true,
             ..Default::default()
         };
         for phase in [Phase::Measure, Phase::Teach] {
@@ -2133,26 +2146,31 @@ mod tests {
                 !has(&tutor_tools(phase, TutorOptions::default())),
                 "{phase:?}"
             );
-            assert!(!has(&tutor_tools(phase, owed)), "{phase:?}");
-            assert!(has(&tutor_tools(phase, TutorOptions::ALL)), "{phase:?}");
+            let tools = tutor_tools(phase, shown_only);
+            assert!(has(&tools), "{phase:?}");
+            assert!(!wire(&tools, &["question_ask"]).contains("figure"));
         }
         assert!(!has(&tutor_tools(Phase::Close, TutorOptions::ALL)));
 
-        let on = coach_tools(CoachOptions::DRAW);
-        assert!(has(&on));
-        let commit = spec(&on, "problem_commit");
-        assert!(commit["properties"].get("figure").is_some());
-        let owed = CoachOptions {
-            drawing_owed: true,
+        let shown_only = CoachOptions {
+            images: true,
             ..Default::default()
         };
-        for options in [CoachOptions::default(), CoachOptions::CARDS, owed] {
-            let tools = coach_tools(options);
-            assert!(!has(&tools), "{options:?}");
-            assert!(
-                !wire(&tools, &["problem_commit"]).contains("figure"),
-                "{options:?}"
-            );
+        let tools = coach_tools(shown_only);
+        assert!(has(&tools));
+        assert!(!wire(&tools, &["problem_commit"]).contains("figure"));
+        let on = coach_tools(CoachOptions::DRAW);
+        assert!(has(&on));
+        assert!(spec(&on, "problem_commit")["properties"]
+            .get("figure")
+            .is_some());
+        // A deck takes no picture, whatever its options say.
+        let deck = CoachOptions {
+            images: true,
+            ..CoachOptions::CARDS
+        };
+        for options in [CoachOptions::default(), CoachOptions::CARDS, deck] {
+            assert!(!has(&coach_tools(options)), "{options:?}");
         }
         assert!(!has(&planner_tools()));
         assert!(!has(&researcher_tools()));

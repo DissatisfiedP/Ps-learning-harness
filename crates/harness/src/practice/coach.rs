@@ -607,6 +607,12 @@ impl Harness {
         if draw {
             flags.insert("draw".into());
         }
+        // A picture from the web can go with any problem or feedback; a
+        // card is a line of text and takes none.
+        let images = !cards && self.images_available();
+        if images {
+            flags.insert("images".into());
+        }
         if cards {
             flags.insert("cards".into());
         }
@@ -632,6 +638,7 @@ impl Harness {
         system.push_str(&self.library_prompt(ops, "coach")?);
         let options = tools::CoachOptions {
             draw,
+            images,
             cards,
             drawing_owed,
         };
@@ -844,7 +851,13 @@ impl Harness {
             "problem_conclude" => Ran::plain(self.problem_conclude(session_id, args)?),
             "research_request" => Ran::plain(self.research_request(session_id, args)?),
             crate::images::SEARCH_TOOL => Ran::plain(self.image_search(session_id, args).await),
-            crate::images::SHOW_TOOL => Ran::plain(self.image_show(session_id, args, true)),
+            crate::images::SHOW_TOOL => {
+                let shower = crate::images::Shower {
+                    coach: true,
+                    draw: offers_draw(offered),
+                };
+                Ran::plain(self.image_show(session_id, args, shower))
+            }
             "file_find" | "file_read" => {
                 // What the learner attached outside their home folder is a
                 // read root for this session (`fileGrant` ops).
@@ -1233,17 +1246,8 @@ impl Harness {
     }
 }
 
-/// Plugins a practice session has whatever its ideas were taught with.
-/// Practice has no planner to list a plugin on a section, so the one whose
-/// use is not tied to a subject is in play throughout: `live-search`, of
-/// which the coach is offered the image search alone (its manifest). A
-/// card deck has none: a card is a line of text.
-const SESSION_PLUGINS: [&str; 1] = ["live-search"];
-
 /// Plugins the coach may use now: those of the problems still to do (or, with
-/// none left, of the latest one, for questions about it), at most as many
-/// as a section may list, and then [`SESSION_PLUGINS`]. One that is turned
-/// off or can't run on this device is dropped by the registry.
+/// none left, of the latest one, for questions about it).
 fn plugins_in_play(s: &PracticeState) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     let active: Vec<&ProblemRecord> = s
@@ -1264,13 +1268,6 @@ fn plugins_in_play(s: &PracticeState) -> Vec<String> {
         }
     }
     ids.truncate(tools::MAX_PLUGINS_PER_SECTION);
-    if !s.is_cards() {
-        for id in SESSION_PLUGINS {
-            if !ids.iter().any(|have| have == id) {
-                ids.push(id.to_owned());
-            }
-        }
-    }
     ids
 }
 

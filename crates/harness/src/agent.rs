@@ -442,6 +442,12 @@ impl Harness {
         if draw {
             flags.insert("draw".to_owned());
         }
+        // A picture from the web needs only the model that can see, to
+        // choose it; the learner needs no pad to look at one.
+        let images = matches!(phase, Phase::Measure | Phase::Teach) && self.images_available();
+        if images {
+            flags.insert("images".to_owned());
+        }
         // What this device lacks (docs/sync-build.md, "Sessions on mobile"):
         // desktop-only plugins the session used, and a folder attached on
         // another device. Their lines go under the pinned state.
@@ -597,6 +603,7 @@ impl Harness {
         let options = tools::TutorOptions {
             workspace,
             draw,
+            images,
             drawing_owed: drawing_owed(ops),
         };
         let mut tools = tools::tutor_tools(phase, options);
@@ -1058,7 +1065,13 @@ impl Harness {
             "probe_done" => self.probe_done(session_id, &ops, &state, args),
             "research_request" => self.research_request(session_id, args),
             crate::images::SEARCH_TOOL => Ok(self.image_search(session_id, args).await),
-            crate::images::SHOW_TOOL => Ok(self.image_show(session_id, args, false)),
+            crate::images::SHOW_TOOL => {
+                let shower = crate::images::Shower {
+                    coach: false,
+                    draw: offers_draw(offered),
+                };
+                Ok(self.image_show(session_id, args, shower))
+            }
             "video_watch" => self.video_request(session_id, args),
             "plan_change_request" => self.plan_change_request(session_id, args),
             "plugin_request" => self.plugin_request(session_id, &state, args),

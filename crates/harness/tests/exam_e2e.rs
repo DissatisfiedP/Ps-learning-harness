@@ -544,17 +544,14 @@ async fn a_paper_runs_from_coverage_targets_to_the_deadline_hand_in_to_marked_ou
     assert!(system.contains("## Exam paper"), "{system}");
     assert!(system.contains("45 minutes for 3 problems"), "{system}");
     assert!(system.contains("No past papers"), "{system}");
-    // A paper is marked once, at the end: no drawing problem, and so no
-    // web image to find for one, in the tools or in the prompt.
+    // A paper is marked once, at the end: no drawing problem. A picture can
+    // still go with a problem, so the web image tools are there.
     let names = tool_names(&coach[0]);
+    for tool in ["image_search", "image_show"] {
+        assert!(names.iter().any(|n| n == tool), "{names:?}");
+    }
     assert!(
-        !names
-            .iter()
-            .any(|n| n == "image_search" || n == "image_show"),
-        "{names:?}"
-    );
-    assert!(
-        !system.contains("image_search") && !system.contains("`type: \"draw\"`"),
+        !system.contains("`type: \"draw\"`") && !system.contains("`figure`"),
         "a paper's coach is told about drawing"
     );
 

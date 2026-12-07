@@ -1000,9 +1000,9 @@ mod tests {
 
     /// A format's instructions reach only the agent that has its tools, and
     /// only while the format is offered: the drawing block with `draw`
-    /// (tutor and coach) and inside it the web image tools, the card deck
-    /// with `cards` (coach alone), the multiple-response rule always and for
-    /// the tutor alone.
+    /// (tutor and coach), the web image tools with `images` (tutor and
+    /// coach), the card deck with `cards` (coach alone), the
+    /// multiple-response rule always and for the tutor alone.
     #[test]
     fn question_format_blocks_follow_their_flags_and_their_agent() {
         const TUTOR_DRAW: &str = "When the answer is a picture";
@@ -1024,7 +1024,17 @@ mod tests {
                 assert!(!text.contains(absent), "{label} holds {absent:?}");
             }
         }
-        let both = HashSet::from(["draw".to_owned(), "cards".to_owned()]);
+        // A model that can see and a screen with no pad: a picture can be
+        // shown, and no drawing asked for.
+        let shown_only = HashSet::from(["images".to_owned()]);
+        for (label, text) in &compose_matrix(&shown_only) {
+            assert!(!text.contains("{{"), "{label} left a placeholder");
+            let told = label.starts_with("tutor/") || label == "coach";
+            assert_eq!(text.contains("image_search"), told, "{label}");
+            assert!(!text.contains(TUTOR_DRAW) && !text.contains(COACH_DRAW));
+            assert!(!text.contains("`figure`"), "{label} names the figure");
+        }
+        let both = HashSet::from(["draw".to_owned(), "images".to_owned(), "cards".to_owned()]);
         for (label, text) in &compose_matrix(&both) {
             assert!(!text.contains("{{"), "{label} left a placeholder");
             let tutor = label.starts_with("tutor/");

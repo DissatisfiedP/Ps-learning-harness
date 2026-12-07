@@ -633,6 +633,16 @@ pub(crate) fn shown_blocks(ops: &[Op], withheld: Option<&str>, content: &str) ->
     }
 }
 
+/// Who shows an image, and whether it can be drawn on: what the result of
+/// [`SHOW_TOOL`] tells the agent to do with the figure.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Shower {
+    /// The practice coach; otherwise the tutor.
+    pub coach: bool,
+    /// The drawing format is offered, so the figure can be a `figure`.
+    pub draw: bool,
+}
+
 impl Harness {
     /// A new agent turn starts in `session_id`: its searches are counted
     /// from here ([`SEARCHES_PER_TURN`]).
@@ -714,9 +724,9 @@ impl Harness {
     /// `image_show`: one candidate becomes a figure of the session, an
     /// ordinary artifact whose fallback SVG embeds the image. The same
     /// image shown again the same way is the figure it already is: a
-    /// repeated call adds nothing to the lesson or the log. `coach` picks
-    /// the sentence that says how the figure is used next.
-    pub(crate) fn image_show(&self, session_id: &str, args: &Value, coach: bool) -> Exec {
+    /// repeated call adds nothing to the lesson or the log. `shower` picks
+    /// the sentences that say how the figure is used next.
+    pub(crate) fn image_show(&self, session_id: &str, args: &Value, shower: Shower) -> Exec {
         let name = SHOW_TOOL;
         let id = match req_str(args, "image") {
             Ok(id) => id,
@@ -787,16 +797,21 @@ impl Harness {
             Some(c) => format!("its caption (\"{}\") and \"{credit}\"", clip(c, LINE_CHARS)),
             None => format!("\"{credit}\" and no caption"),
         };
-        let next = if coach {
-            format!(
-                "To have the learner draw on it, give `figure: \"{artifact_id}\"` in problem_commit with `type: \"draw\"`: the app shows it under the statement and lays it under their strokes."
-            )
-        } else {
-            format!(
-                "To have the learner draw on it, give `figure: \"{artifact_id}\"` in question_ask with `format: \"draw\"`.\n{}",
-                crate::artifacts::placement_line(&artifact_id)
-            )
-        };
+        let mut next = crate::artifacts::placement_line(&artifact_id);
+        if shower.coach {
+            next.push_str(" (in the problem's statement, or in your message)");
+        }
+        if shower.draw {
+            let _ = write!(
+                next,
+                "\nTo have the learner draw on it, give `figure: \"{artifact_id}\"` in {}",
+                if shower.coach {
+                    "problem_commit with `type: \"draw\"`: the app then shows it under the statement and lays it under their strokes."
+                } else {
+                    "question_ask with `format: \"draw\"`."
+                }
+            );
+        }
         let has = if new { "now has" } else { "already has" };
         done(format!(
             "The learner {has} this image as a figure, with {said} under it. The picture follows this result as they see it; write about it only what you can see in it.\n{next}\n{SHOWN_LINE}{artifact_id}"

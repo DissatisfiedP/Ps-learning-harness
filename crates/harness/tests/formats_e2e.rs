@@ -149,8 +149,8 @@ fn finds_images(request: &Value) -> bool {
 }
 
 /// Whether a tutor request offers the drawing format: the enum value, its
-/// fields, its prompt block and the web image tools. Asserts that they
-/// agree.
+/// fields and its prompt block. Asserts that they agree, and that a
+/// request that offers it can also find a picture to draw on.
 fn tutor_draws(request: &Value) -> bool {
     let q = schema(request, "question_ask").expect("question_ask");
     let v = schema(request, "verdict_record").expect("verdict_record");
@@ -160,8 +160,8 @@ fn tutor_draws(request: &Value) -> bool {
         q.get("figure").is_some(),
         v.get("criteria").is_some(),
         system(request).contains("`format: \"draw\"`"),
-        finds_images(request),
     ];
+    assert!(!parts[0] || finds_images(request), "a drawing, no picture");
     assert!(
         parts.iter().all(|p| *p == parts[0]),
         "the drawing format is half offered: {parts:?}"
@@ -178,8 +178,8 @@ fn coach_draws(request: &Value) -> bool {
         commit.get("figure").is_some(),
         conclude.get("criteria").is_some(),
         system(request).contains("`type: \"draw\"`"),
-        finds_images(request),
     ];
+    assert!(!parts[0] || finds_images(request), "a drawing, no picture");
     assert!(
         parts.iter().all(|p| *p == parts[0]),
         "the drawing type is half offered: {parts:?}"
@@ -265,31 +265,35 @@ fn marks(weight: &str, normal: &str, labels: &str) -> Value {
 /// The drawing question exists for an agent only while this screen has a pad
 /// and the model is not known to be blind. Otherwise its enum value, its
 /// fields and its prompt text are all gone, so a model can't ask for a
-/// drawing nobody can make or that it can't read.
+/// drawing nobody can make or that it can't read. A picture from the web
+/// needs the model alone: it is found and shown where there is no pad.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_drawing_format_follows_the_model_and_the_screen() {
     let states = [
-        ("blind", Some(false), true, false),
-        ("no-pad", Some(true), false, false),
-        ("unknown", None, true, true),
-        ("sees", Some(true), true, true),
+        ("blind", Some(false), true, false, false),
+        ("no-pad", Some(true), false, false, true),
+        ("unknown", None, true, true, true),
+        ("sees", Some(true), true, true, true),
     ];
-    for (name, vision, pad, offered) in states {
+    for (name, vision, pad, draws, pictures) in states {
         let r = rig(&format!("formats-gate-tutor-{name}"), vision, pad).await;
         let request = first_tutor_request(&r).await;
-        assert_eq!(tutor_draws(&request), offered, "tutor, {name}");
+        assert_eq!(tutor_draws(&request), draws, "tutor, {name}");
+        assert_eq!(finds_images(&request), pictures, "tutor, {name}");
 
         let r = rig(&format!("formats-gate-coach-{name}"), vision, pad).await;
         let request = first_coach_request(&r, "stream", None).await;
-        assert_eq!(coach_draws(&request), offered, "coach, {name}");
+        assert_eq!(coach_draws(&request), draws, "coach, {name}");
+        assert_eq!(finds_images(&request), pictures, "coach, {name}");
     }
     // A set is graded once, at the end, with no exchange: no drawing there
-    // even with both gates open.
+    // even with both gates open. A picture can still go with a problem.
     let r = rig("formats-gate-coach-set", Some(true), true).await;
     let request = first_coach_request(&r, "set", Some(2)).await;
     assert!(!coach_draws(&request));
-    // A deck has no problem to draw for, so no picture to find for one. (An
-    // exam paper is checked where a paper can be started: `exam_e2e.rs`.)
+    assert!(finds_images(&request));
+    // A card is a line of text: no picture in a deck. (An exam paper is
+    // checked where a paper can be started: `exam_e2e.rs`.)
     let r = rig("formats-gate-coach-cards", Some(true), true).await;
     let request = first_coach_request(&r, "cards", None).await;
     assert!(!finds_images(&request));
@@ -1453,39 +1457,41 @@ async fn the_coach_commits_a_drawing_problem_on_a_web_image_and_a_restart_loses_
     );
 }
 
-/// The coach can show the learner a web image in any practice session but a
-/// card deck, drawing or not: the live-search plugin's image search, and
-/// that tool alone. Turning the plugin off takes it away.
+/// With no pad, so no drawing on offer, the coach still finds a picture,
+/// looks at the candidates and shows one, and is told to place it in the
+/// problem, not to have it drawn on. The grid of the live-search plugin,
+/// which shows the learner images the agent has not chosen, is not the
+/// coach's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_coach_has_the_plugins_image_search_outside_a_deck() {
-    const FRAGMENT: &str = "## Images from the web";
-    let has = |request: &Value| {
-        let names = tool_names(request);
-        for tutor_only in ["live_search_web", "live_search_fetch"] {
-            assert!(!names.contains(&tutor_only.to_owned()), "{tutor_only}");
-        }
-        let offered = names.contains(&"live_search_images".to_owned());
-        assert_eq!(offered, system(request).contains(FRAGMENT));
-        offered
-    };
-    // No pad and a model of unknown vision: no drawing is on offer.
-    for (format, size, expected) in [
-        ("stream", None, true),
-        ("set", Some(2), true),
-        ("cards", Some(5), false),
-    ] {
-        let r = rig(&format!("formats-coach-images-{format}"), None, false).await;
-        let request = first_coach_request(&r, format, size).await;
-        assert!(!coach_draws_or_is_deck(&request, format));
-        assert_eq!(has(&request), expected, "{format}");
-    }
-    let r = rig("formats-coach-images-off", None, false).await;
-    r.h.set_plugin_enabled("live-search", false).unwrap();
-    assert!(!has(&first_coach_request(&r, "stream", None).await));
-}
-
-/// Whether a drawing is on offer in this coach request; a deck has no
-/// problem tools to ask.
-fn coach_draws_or_is_deck(request: &Value, format: &str) -> bool {
-    format != "cards" && coach_draws(request)
+async fn the_coach_shows_a_web_picture_where_nothing_can_be_drawn() {
+    let r = rig("formats-coach-picture", None, false).await;
+    let images = image_services();
+    r.h.stand_in_image_search(&images.base).unwrap();
+    queue(
+        &r.script,
+        "coach",
+        vec![
+            call(
+                "s1",
+                "image_search",
+                json!({ "query": "human heart diagram" }),
+            ),
+            show_first("i1", "s1"),
+            Reply::Text("Thinking."),
+            Reply::Text("Thinking."),
+            Reply::Text("Thinking."),
+        ],
+    );
+    let _ = r.h.start_practice(&[NODE.to_owned()], "stream", None).await;
+    let requests = r.script.requests_of("coach");
+    assert!(!coach_draws(&requests[0]));
+    assert!(!tool_names(&requests[0]).contains(&"live_search_images".to_owned()));
+    let looked = &requests[1];
+    assert!(pictures(looked) >= 1, "no candidate was sent to the coach");
+    let shown = tool_message(requests.last().unwrap(), "i1").expect("the show result");
+    assert!(
+        shown.contains("](artifact:") && shown.contains("in the problem's statement"),
+        "{shown}"
+    );
+    assert!(!shown.contains("figure:"), "{shown}");
 }

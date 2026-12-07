@@ -203,10 +203,6 @@ impl LiveSearch {
                     "prompts/tutor.md",
                     include_str!("live-search/prompts/tutor.md"),
                 ),
-                (
-                    "prompts/practice.md",
-                    include_str!("live-search/prompts/practice.md"),
-                ),
             ],
         )
         .expect("the live-search package is valid");

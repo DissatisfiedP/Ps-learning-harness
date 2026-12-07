@@ -1066,13 +1066,20 @@ impl Harness {
         self.scratch_pad.store(available, Ordering::SeqCst);
     }
 
+    /// Whether the tutor and the coach may search the web for a picture to
+    /// show (`image_search`, `image_show`): the Tutor model, on which both
+    /// run, is not known to lack vision, since choosing a picture takes
+    /// looking at the candidates. A model whose vision is unknown counts as
+    /// able, the rule every image path here follows.
+    pub(crate) fn images_available(&self) -> bool {
+        self.role_vision(ModelRole::Tutor) != Some(false)
+    }
+
     /// Whether a drawing question (`draw`) may be offered now: this screen
-    /// has a scratch pad, and the Tutor model (the tutor and the coach both
-    /// run on it) is not known to lack vision. A model whose vision is
-    /// unknown counts as able, the rule every image path here follows.
+    /// has a scratch pad, and the model can be sent the drawing
+    /// ([`Self::images_available`]).
     pub(crate) fn draw_available(&self) -> bool {
-        let pad = self.scratch_pad.load(Ordering::SeqCst);
-        pad && self.role_vision(ModelRole::Tutor) != Some(false)
+        self.scratch_pad.load(Ordering::SeqCst) && self.images_available()
     }
 
     /// Metadata for a plugin's interactive view: what the UI needs to build
