@@ -40,9 +40,10 @@ Around that loop:
 - **Field guide.** The forums and references where the field lives, and what you need to know
   before each becomes useful. Where something is easier to see than to read, it lists a video
   with the minutes to watch.
-- **Video.** With your own TwelveLabs key, the tutor and the researcher can have a video
-  watched by a video model when what it shows matters and its captions don't say it. You set
-  the largest and longest video and how many a day.
+- **Video.** With your own TwelveLabs key, a video can be watched by a video model when what
+  it shows matters and its captions don't say it: by the tutor while it measures, the planner
+  and the researcher, the agents that work out what you need to learn. You set the largest
+  and longest video and how many a day.
 - **Calibration.** Once there is enough data: "When you picked *Fairly sure*, you were right 9
   of 15 times."
 - **Plugins, reference libraries, sync.** Plugins add tools, figures and interactive views to a

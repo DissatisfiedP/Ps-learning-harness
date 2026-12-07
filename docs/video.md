@@ -5,8 +5,9 @@ its documentation and tested against local servers that play it (§7). The downl
 
 ## 1. What it is
 
-The tutor and the researcher can send a video to a video model and ask one question about what it shows. The model
-is TwelveLabs' Pegasus, which reads picture and sound together. The answer comes back as text.
+The agents that work out what is to be learned can send a video to a video model and ask one question about what it
+shows: the tutor while it measures, the planner and the researcher. The model is TwelveLabs' Pegasus, which reads
+picture and sound together. The answer comes back as text.
 
 Why it exists: a video's captions hold only what is said (`docs/learning-system.md` §15). Where a video teaches
 through its picture (a demonstration, a technique done by hand, what is drawn on a board and never read out), an
@@ -16,10 +17,12 @@ it claims.
 What it is not:
 - **A replacement for captions.** What is said is in the captions, exact and free. Watching costs the learner's
   TwelveLabs minutes, a download and several minutes of waiting, so it is for the picture only (§4).
-- **A source to quote.** The answer is a model's description. The tool's result says so, and both prompts tell the
+- **A source to quote.** The answer is a model's description. The tool's result says so, and each prompt tells the
   agent to report it as what a model saw.
-- **For every agent.** Only the researcher and the tutor (while it measures and teaches) get the tool. The planner,
-  the coach and the graph builder don't.
+- **For every agent, or for teaching.** The tool is for understanding the topic and its material before and while
+  the plan is made (the learner's choice, 2026-12-07). The tutor has it in the measure phase only; once teaching
+  starts it has none, and neither do the coach and the graph builder. A tutor that needs a video's picture while
+  teaching asks for research (`research_request`), and the researcher may have the video watched.
 
 Off is the default: the tool exists only while a TwelveLabs key is set in Settings → Learning → Video.
 
@@ -80,10 +83,12 @@ video_watch { url, question, visualNeed, from?, to? }
 6. **The result** names the video, the part watched, the model and the question, then the answer, then the caution
    that a model watched it.
 
-**Two callers.** The researcher waits for the result inside its run, at most two videos a run. The tutor's call is
-answered at once and runs as a background job of kind `video`, like a research request: its notes arrive as a
-`[video notes]` message (tag `video-notes`) and wake the tutor. A job interrupted by closing the app starts again
-at the next start, and finds its upload in the ledger if it got that far.
+**Three callers.** The researcher and the planner wait for the result inside their run, at most two videos a run
+each. The planner's run shows the learner "Planner — drafting" for as long as that takes. The tutor's call (measure
+phase) is answered at once and runs as a background job of kind `video`, like a research request: its notes arrive
+as a `[video notes]` message (tag `video-notes`) and wake the tutor, in whatever phase the session is by then. A job
+interrupted by closing the app starts again at the next start, and finds its upload in the ledger if it got that
+far.
 
 ## 3. The service
 
@@ -117,9 +122,9 @@ The learner asked for this to be explicit, and it is said in three places and ch
 
 - **The tool's description** says it is only for what the picture holds and the captions don't, and that each call
   downloads the video, spends the learner's minutes and takes minutes.
-- **Both prompts** (`tutor/base.md` "Having a video watched, rarely", `jobs/researcher.md` "Having a video watched",
-  each behind the `video` flag) say: read the captions first; never have a video watched for something they answer;
-  name the part; ask one specific question.
+- **Three prompts** (`tutor/phases/measure.md` "Having a video watched, rarely", `planner/base.md` "A video's
+  picture", `jobs/researcher.md` "Having a video watched", each behind the `video` flag) say: read the captions
+  first; never have a video watched for something they answer; name the part; ask one specific question.
 - **`visualNeed` is a required argument**: what the question needs from the picture and why the captions don't give
   it. A call without it, or with fewer than three words in it, is refused before anything is fetched, and the
   refusal points to the captions. It is sent to the video model with the question.
@@ -141,7 +146,7 @@ The upper ends are the service's: one upload of 200 MB, a video of two hours.
 
 | | |
 |---|---|
-| `video_watch { url, question, visualNeed, from?, to? }` | researcher: the notes, or `video_watch failed: <reason>`. Tutor (measure, teach): an acknowledgement; the notes arrive as a `[video notes]` message. Offered only while a key is set |
+| `video_watch { url, question, visualNeed, from?, to? }` | researcher: the notes, or `video_watch failed: <reason>`. Planner: the notes, or `video_watch refused: <reason>`. Tutor (measure only): an acknowledgement; the notes arrive as a `[video notes]` message. Offered only while a key is set |
 | `set_video_rules({ rules })` | `{ maxMb, maxMinutes, perDay }`, brought inside the ranges; returns them as saved |
 | `video_downloader()` | `{ ytdlp, ffmpeg, js, maxHeight }`: yt-dlp's version (it is run with `--version`) or `null`, whether `ffmpeg` and `qjs` are on `PATH`, and the sharpest picture a YouTube video is downloaded at here (720 or 360) |
 | `get_settings().video` | the rules; the defaults when never set |
@@ -186,8 +191,10 @@ The upper ends are the service's: one upload of 200 MB, a video of two hours.
 - `crates/harness/src/youtube.rs`: a file fetched in pieces from a server that honours ranges, and refused by size.
 - `crates/harness/tests/video_e2e.rs`, through the runtime with a scripted model: the tool and its prompt are
   absent without a key; the tutor's call runs as a job whose notes arrive as a tagged message and wake it; the
-  researcher's third video in a run is refused.
-- `crates/harness/src/prompts.rs`: with the `video` flag only the tutor's and the researcher's prompts name the tool.
+  researcher's and the planner's third video in a run is refused; once the plan is approved the teaching tutor has
+  neither the tool nor its prompt.
+- `crates/harness/src/prompts.rs`: with the `video` flag only the measure phase's, the planner's and the
+  researcher's prompts name the tool.
 - The UI check's `video` case (headless Chromium, mocked core): the section's states, the key, the rules, the
   downloader line with nothing installed, with all three programs and with an old yt-dlp alone, and the job line in
   each state with its notes.
