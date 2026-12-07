@@ -770,6 +770,7 @@ impl Harness {
 
     async fn tutor_loop(self: &Arc<Self>, session_id: &str) -> Result<(), Error> {
         self.deliver_queued(session_id)?;
+        self.image_turn_start(session_id);
         self.grant_ready_plugins(session_id)?;
         let start_phase = replay_state(&self.store.ops(session_id)?).phase;
         if !is_tutor_phase(start_phase) {
@@ -799,6 +800,7 @@ impl Harness {
                 self.role_vision(ModelRole::Tutor) != Some(false),
                 true,
                 &state.completed_sections,
+                Some(&self.image_candidates),
             );
             ensure_user_last(&mut messages);
 
@@ -1055,6 +1057,8 @@ impl Harness {
             "verdict_record" => self.verdict_record(session_id, &ops, args),
             "probe_done" => self.probe_done(session_id, &ops, &state, args),
             "research_request" => self.research_request(session_id, args),
+            crate::images::SEARCH_TOOL => Ok(self.image_search(session_id, args).await),
+            crate::images::SHOW_TOOL => Ok(self.image_show(session_id, args, false)),
             "video_watch" => self.video_request(session_id, args),
             "plan_change_request" => self.plan_change_request(session_id, args),
             "plugin_request" => self.plugin_request(session_id, &state, args),
@@ -2283,6 +2287,12 @@ impl Harness {
         let Some(artifact) = artifact else {
             return Err(format!("no artifact `{artifact_id}` in this session"));
         };
+        // An image the core showed has no plugin and no view.
+        if artifact.plugin_id == crate::artifacts::CORE {
+            return Err(format!(
+                "`{artifact_id}` is an image, not an interactive figure, and can't take an answer; ask about it without the view"
+            ));
+        }
         let registry = self.plugin_registry();
         let Some(plugin) = registry.by_id(&artifact.plugin_id) else {
             return Err(format!(

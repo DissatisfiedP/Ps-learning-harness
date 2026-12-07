@@ -182,6 +182,12 @@ pub struct Problem {
     /// rubric is the mark scheme, one criterion per mark-bearing step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<u32>,
+    /// A drawing problem's figure: the artifact id of an image the coach
+    /// showed (`images.rs`). The app shows it under the statement and lays
+    /// it under the learner's strokes. Absent for a drawing from scratch and
+    /// in every log written before figures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure: Option<String>,
 }
 
 /// What the checks found out, kept beside the committed problem.
@@ -491,6 +497,45 @@ mod tests {
         });
         let line = serde_json::to_value(&with).unwrap();
         assert_eq!(line["drawn"], true);
+    }
+
+    /// A drawing problem committed before a problem could carry a figure
+    /// has no `figure` in its log line. It must load as a drawing from
+    /// scratch, and a problem without a figure must not write the field.
+    #[test]
+    fn a_committed_problem_without_a_figure_reads_from_an_older_line() {
+        let line = serde_json::json!({
+            "op": "practice", "opId": "x", "at": "2026-12-06T10:00:00Z", "event": "commit",
+            "problemId": "p1",
+            "problem": {
+                "statement": "A crate sits on a ramp. Draw every force on it.",
+                "targets": ["newton-2"], "hosts": [], "layer": "recall", "level": "use",
+                "cueDistance": 1, "isDistractor": false, "type": "draw",
+                "solution": [{ "move": "One arrow per force", "decisionPoint": true }],
+                "finalAnswer": "Weight down, the normal force away from the ramp.",
+                "acceptableVariants": [],
+                "rubric": [
+                    { "id": "weight", "criterion": "An arrow straight down", "essential": true },
+                    { "id": "normal", "criterion": "An arrow away from the ramp", "essential": true }
+                ],
+                "surface": "a warehouse ramp"
+            },
+            "checks": { "answerCheck": "none" }
+        });
+        let Op::Practice(p) = serde_json::from_value::<Op>(line).unwrap() else {
+            panic!("not a practice op");
+        };
+        let PracticeEvent::Commit { problem, .. } = &p.event else {
+            panic!("not a commit");
+        };
+        assert_eq!(problem.kind, ProblemType::Draw);
+        assert_eq!(problem.figure, None);
+        assert!(!serde_json::to_string(&p).unwrap().contains("figure"));
+
+        let mut on_image = problem.clone();
+        on_image.figure = Some("01JFIGURE".into());
+        let line = serde_json::to_value(&on_image).unwrap();
+        assert_eq!(line["figure"], "01JFIGURE");
     }
 
     #[test]

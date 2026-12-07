@@ -16,6 +16,7 @@ mod files;
 mod finalcopy;
 mod frontier;
 pub mod graph;
+mod images;
 mod jobs;
 pub mod knowledge;
 pub mod learner;
@@ -260,6 +261,13 @@ pub struct Harness {
     /// on ([`Harness::set_scratch_pad`]). False until it reports, so a
     /// drawing question is never offered to a screen that cannot answer it.
     pub(crate) scratch_pad: AtomicBool,
+    /// Where web image search goes (`images.rs`): the search services and
+    /// the guarded client its downloads use.
+    pub(crate) image_finder: Mutex<images::Finder>,
+    /// The candidates the last image searches found, in memory only.
+    pub(crate) image_candidates: images::Held,
+    /// Image searches run in the current agent turn, by session.
+    pub(crate) image_searches: Mutex<HashMap<String, usize>>,
 }
 
 impl Harness {
@@ -286,10 +294,16 @@ impl Harness {
             .connect_timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| Error::Invalid(format!("http client: {e}")))?;
+        let web = web::GuardedClient::new().map_err(Error::Invalid)?;
+        let image_finder = images::Finder {
+            client: client.clone(),
+            web: web.clone(),
+            endpoints: Default::default(),
+        };
         Ok(Self {
             repo: repo.to_owned(),
             client,
-            web: web::GuardedClient::new().map_err(Error::Invalid)?,
+            web,
             store: sessions::Store::new(repo, config_dir),
             config: Mutex::new(config::Config::load(config_dir, Arc::clone(&secrets))?),
             running: Mutex::new(HashMap::new()),
@@ -322,6 +336,9 @@ impl Harness {
             dictation: tokio::sync::Mutex::new(None),
             clock_skew_secs: AtomicI64::new(0),
             scratch_pad: AtomicBool::new(false),
+            image_finder: Mutex::new(image_finder),
+            image_candidates: images::Held::default(),
+            image_searches: Mutex::new(HashMap::new()),
         })
         .inspect(|harness: &Self| {
             // Chips don't survive a restart, so neither do their staged images.

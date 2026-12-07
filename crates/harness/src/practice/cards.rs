@@ -331,6 +331,7 @@ impl Harness {
                 check: None,
                 surface: "card".into(),
                 marks: None,
+                figure: None,
             };
             let checks = Checks {
                 answer_check: "none".into(),

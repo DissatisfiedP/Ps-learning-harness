@@ -400,3 +400,57 @@ pub fn tool_message(body: &Value, call_id: &str) -> Option<String> {
             .then(|| m["content"].as_str().unwrap_or_default().to_owned())
     })
 }
+
+/// One route of [`serve_files`]: path, status, content type, body.
+pub type FileRoute = (&'static str, u16, &'static str, Vec<u8>);
+
+/// A loopback HTTP server standing in for a web service: each request path
+/// (query string ignored) answers its route, anything else 404. `{base}` in
+/// a text body becomes the server's base URL. Returns the base URL and the
+/// request targets it was asked for, in arrival order.
+pub fn serve_files(routes: Vec<FileRoute>) -> (String, Arc<Mutex<Vec<String>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes: Vec<FileRoute> = routes
+        .into_iter()
+        .map(|(path, status, kind, body)| {
+            let body = match String::from_utf8(body.clone()) {
+                Ok(text) => text.replace("{base}", &base).into_bytes(),
+                Err(_) => body,
+            };
+            (path, status, kind, body)
+        })
+        .collect();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let head = String::from_utf8_lossy(&request);
+            let target = head.split(' ').nth(1).unwrap_or("/").to_owned();
+            let path = target.split('?').next().unwrap_or("/");
+            let (status, kind, body) = routes
+                .iter()
+                .find(|(p, ..)| *p == path)
+                .map(|(_, s, k, b)| (*s, *k, b.clone()))
+                .unwrap_or((404, "text/plain", b"not found".to_vec()));
+            seen.lock().unwrap().push(target);
+            let head = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    (base, asked)
+}

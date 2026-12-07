@@ -194,8 +194,7 @@ impl GuardedClient {
 
     /// As [`GuardedClient::new`], letting the one IP literal `ip` through
     /// (in URLs and redirects; DNS answers are never exempt). For tests
-    /// against a local server.
-    #[allow(dead_code)]
+    /// against a local server; the app never calls it.
     pub(crate) fn exempting(ip: IpAddr) -> Result<Self, String> {
         Self::build(Some(ip))
     }

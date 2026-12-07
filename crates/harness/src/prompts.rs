@@ -1000,15 +1000,23 @@ mod tests {
 
     /// A format's instructions reach only the agent that has its tools, and
     /// only while the format is offered: the drawing block with `draw`
-    /// (tutor and coach), the card deck with `cards` (coach alone), the
-    /// multiple-response rule always and for the tutor alone.
+    /// (tutor and coach) and inside it the web image tools, the card deck
+    /// with `cards` (coach alone), the multiple-response rule always and for
+    /// the tutor alone.
     #[test]
     fn question_format_blocks_follow_their_flags_and_their_agent() {
         const TUTOR_DRAW: &str = "When the answer is a picture";
         const COACH_DRAW: &str = "- **Draw** (`type: \"draw\"`)";
         const CARDS: &str = "- **cards:** a quick recall deck";
         const MULTI: &str = "When more than one option is right";
-        let gated = [TUTOR_DRAW, COACH_DRAW, CARDS, "cards_commit"];
+        let gated = [
+            TUTOR_DRAW,
+            COACH_DRAW,
+            CARDS,
+            "cards_commit",
+            "image_search",
+            "image_show",
+        ];
         for (label, text) in &compose_matrix(&flags()) {
             let tutor = label.starts_with("tutor/");
             assert_eq!(text.contains(MULTI), tutor, "{label}");
@@ -1025,6 +1033,9 @@ mod tests {
             assert_eq!(text.contains(COACH_DRAW), coach, "{label}");
             assert_eq!(text.contains(CARDS), coach, "{label}");
             assert_eq!(text.contains("cards_commit"), coach, "{label}");
+            for image_tool in ["image_search", "image_show"] {
+                assert_eq!(text.contains(image_tool), tutor || coach, "{label}");
+            }
             assert_eq!(text.contains(MULTI), tutor, "{label}");
         }
     }

@@ -141,6 +141,8 @@ impl LockFacts {
                         platforms: t.platforms.clone(),
                     },
                 },
+                // A figure the core made is no plugin's: it shows everywhere.
+                Op::Artifact(a) if a.plugin_id == crate::artifacts::CORE => continue,
                 Op::Artifact(a) => PluginUse {
                     plugin: Some(a.plugin_id.clone()),
                     tool: None,

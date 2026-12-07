@@ -120,6 +120,11 @@ fn open_problem_text(r: &ProblemRecord) -> Option<String> {
         "Statement shown to the learner:\n> {}\n",
         p.statement.replace('\n', "\n> ")
     ));
+    if let Some(figure) = &p.figure {
+        s.push_str(&format!(
+            "Figure shown under the statement, under the learner's strokes: artifact `{figure}`\n"
+        ));
+    }
     s.push_str("Your committed solution:\n");
     for (i, m) in p.solution.iter().enumerate() {
         s.push_str(&format!(
@@ -648,6 +653,7 @@ impl Harness {
             error: None,
         };
         let started = std::time::Instant::now();
+        self.image_turn_start(session_id);
         let result = self.coach_loop(session_id).await;
         let error = result.as_ref().err().map(|e| self.redact(&e.to_string()));
         *lock(&self.turns).entry(session_id.to_owned()).or_default() = crate::TurnStatus {
@@ -688,6 +694,7 @@ impl Harness {
                 true,
                 // Practice has no sections: every picture stays.
                 &[],
+                Some(&self.image_candidates),
             );
             ensure_user_last(&mut messages);
             let window = self.context_window(ModelRole::Tutor);
@@ -836,6 +843,8 @@ impl Harness {
             "cards_grade" => Ran::plain(self.cards_grade(session_id, args)?),
             "problem_conclude" => Ran::plain(self.problem_conclude(session_id, args)?),
             "research_request" => Ran::plain(self.research_request(session_id, args)?),
+            crate::images::SEARCH_TOOL => Ran::plain(self.image_search(session_id, args).await),
+            crate::images::SHOW_TOOL => Ran::plain(self.image_show(session_id, args, true)),
             "file_find" | "file_read" => {
                 // What the learner attached outside their home folder is a
                 // read root for this session (`fileGrant` ops).
@@ -876,6 +885,17 @@ impl Harness {
         let name = "problem_commit";
         let ops = self.store.ops(session_id)?;
         let s = PracticeState::replay(&ops);
+        // What a draw problem's `figure` may name, as for the tutor's
+        // question (`agent.rs::draw_problem`).
+        let figures: Vec<String> = ops
+            .iter()
+            .filter_map(|o| match o {
+                Op::Artifact(a) if a.fallback_svg.to_ascii_lowercase().contains("<svg") => {
+                    Some(a.artifact_id.clone())
+                }
+                _ => None,
+            })
+            .collect();
         drop(ops);
         let writing = s.writing();
         let record = match opt_str(args, "problemId") {
@@ -939,6 +959,7 @@ impl Harness {
                 held: &held,
                 original_surface: original_surface.as_deref(),
                 draw,
+                figures: &figures,
             },
         ) {
             Ok(p) => p,
@@ -1485,6 +1506,7 @@ mod tests {
                     check: None,
                     surface: "x".into(),
                     marks: None,
+                    figure: None,
                 },
                 checks: Checks::default(),
                 at: "2026-11-14T10:00:01Z".into(),

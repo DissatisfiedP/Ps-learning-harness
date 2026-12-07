@@ -831,6 +831,9 @@ impl Harness {
             self.role_vision(ModelRole::Planner) != Some(false),
             true,
             &state.completed_sections,
+            // The planner chooses no image: a search's candidates replay
+            // as their captions alone.
+            None,
         );
         messages.push(Message::text(Role::User, request.to_owned()));
         let cache_key = format!("{sid}-planner");

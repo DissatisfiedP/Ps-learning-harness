@@ -19,6 +19,11 @@ pub const MAX_SVG_BYTES: usize = 256 * 1024;
 /// mode (`question_ask`'s `view`).
 pub const STATIC: &str = "static";
 
+/// `plugin_id` of a figure the core made itself (a web image an agent
+/// chose, `images.rs`): no plugin owns it, no view draws it, and it runs on
+/// every platform.
+pub const CORE: &str = "core";
+
 /// Whether an artifact's `data` marks it [`STATIC`].
 pub fn is_static(data: &serde_json::Value) -> bool {
     data.get(STATIC).and_then(serde_json::Value::as_bool) == Some(true)

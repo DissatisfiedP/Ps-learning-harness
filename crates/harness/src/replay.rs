@@ -779,7 +779,7 @@ pub(crate) fn after_cut(ops: &[Op]) -> (Option<&str>, &[Op]) {
 /// Provider messages for the conversation (tutor; also the planner's context).
 #[cfg(test)]
 pub(crate) fn conversation(ops: &[Op]) -> Vec<Message> {
-    conversation_with(ops, None, true, true, &[])
+    conversation_with(ops, None, true, true, &[], None)
 }
 
 /// As [`conversation`], resolving image attachments from `repo` and dropping
@@ -790,13 +790,18 @@ pub(crate) fn conversation(ops: &[Op]) -> Vec<Message> {
 /// paid for again in every later request, so it replays as a line that says
 /// it was there. Pictures from before the first section, and from a section
 /// still open, are sent. Set images the tutor looked at follow the same rule
-/// (`image_set::look_blocks`).
+/// (`image_set::look_blocks`), and so do the web images an agent searched
+/// for and the one it showed (`images::candidate_blocks`, `shown_blocks`).
+/// `candidates` is where this process holds what a search found; `None` is
+/// for an agent that chooses no image (the planner), which gets a line per
+/// candidate and no picture.
 pub(crate) fn conversation_with(
     ops: &[Op],
     repo: Option<&Path>,
     vision: bool,
     file_tools: bool,
     finished: &[String],
+    candidates: Option<&crate::images::Held>,
 ) -> Vec<Message> {
     use crate::attachments::{NO_VISION, SECTION_DONE};
     use crate::plugins::native::image_set;
@@ -917,6 +922,22 @@ pub(crate) fn conversation_with(
                         // A look at set images: the pictures follow the
                         // result under the same two rules as a drawing.
                         b.defer(image_set::look_blocks(repo, withheld(section), &r.content));
+                    } else if t.name == crate::images::SEARCH_TOOL && !r.is_error {
+                        // What a web image search found, for the agent
+                        // alone, while this process still holds it.
+                        b.defer(crate::images::candidate_blocks(
+                            candidates,
+                            withheld(section),
+                            &r.content,
+                        ));
+                    } else if t.name == crate::images::SHOW_TOOL && !r.is_error {
+                        // The image the agent showed, as the learner has
+                        // it: read from the artifact in this log.
+                        b.defer(crate::images::shown_blocks(
+                            ops,
+                            withheld(section),
+                            &r.content,
+                        ));
                     }
                 }
             },
@@ -1206,7 +1227,7 @@ mod tests {
         m.attachments = vec![image];
         let ops = vec![Op::Message(m)];
         let images = |vision: bool| {
-            conversation_with(&ops, Some(&repo), vision, true, &[])[0]
+            conversation_with(&ops, Some(&repo), vision, true, &[], None)[0]
                 .content
                 .iter()
                 .filter(|b| matches!(b, ContentBlock::Image { .. }))
@@ -1216,7 +1237,7 @@ mod tests {
         assert_eq!(images(false), 0);
         let blind = format!(
             "{:?}",
-            conversation_with(&ops, Some(&repo), false, true, &[])[0].content
+            conversation_with(&ops, Some(&repo), false, true, &[], None)[0].content
         );
         assert!(
             blind.contains("[image attached] dot.png (not sent to this model)"),
@@ -1243,7 +1264,7 @@ mod tests {
             result("q1", "question_ask", &answer.to_string(), false),
             text(Role::Assistant, "good"),
         ];
-        let with = conversation_with(&ops, Some(&repo), true, true, &[]);
+        let with = conversation_with(&ops, Some(&repo), true, true, &[], None);
         assert_eq!(with.len(), 5, "{with:?}");
         assert!(matches!(
             with[2].content[..],
@@ -1256,7 +1277,7 @@ mod tests {
         ));
         assert_eq!(with[4].role, Role::Assistant);
         // A model that can't see images is told a drawing exists.
-        let blind = conversation_with(&ops, Some(&repo), false, true, &[]);
+        let blind = conversation_with(&ops, Some(&repo), false, true, &[], None);
         assert!(matches!(
             &blind[3].content[..],
             [ContentBlock::Text { text }] if text.contains("not sent to this model")
@@ -1268,7 +1289,7 @@ mod tests {
             result("q2", "question_ask", "{\"answer\":\"x\"}", false),
         ];
         assert_eq!(
-            conversation_with(&plain, Some(&repo), true, true, &[]).len(),
+            conversation_with(&plain, Some(&repo), true, true, &[], None).len(),
             2
         );
         let _ = std::fs::remove_dir_all(repo);
@@ -1306,7 +1327,7 @@ mod tests {
         let sent = |ops: &[Op], finished: &[String]| {
             let all = format!(
                 "{:?}",
-                conversation_with(ops, Some(&repo), true, true, finished)
+                conversation_with(ops, Some(&repo), true, true, finished, None)
             );
             (all.matches("Image {").count(), all)
         };
@@ -1357,7 +1378,7 @@ mod tests {
         }];
         let ops = vec![Op::Message(m)];
         // An agent without file tools: the path line only.
-        let practice = conversation_with(&ops, None, true, false, &[]);
+        let practice = conversation_with(&ops, None, true, false, &[], None);
         assert_eq!(
             user_text(&practice[0]),
             "[attached file] /home/me/notes.md, 5 B"

@@ -87,7 +87,7 @@ fn question_ask(roles: &[&str], teach: bool, draw: bool) -> ToolSpec {
         props["rubric"] = draw_rubric(
             "draw only (required): the criteria the drawing is judged by, committed here before any drawing exists. Two to six, each one thing a look at a rough sketch can settle, with `essential: true` on what a right answer cannot lack. Never exact scale, neatness or small writing.",
         );
-        props["figure"] = json!({ "type": "string", "description": "draw only (optional): the artifact id of a figure you made in this session. It lies under the learner's strokes. Leave it out for a drawing from scratch." });
+        props["figure"] = json!({ "type": "string", "description": "draw only (optional): the artifact id of a figure of this session, one you made or an image you showed with image_show. It lies under the learner's strokes. Leave it out for a drawing from scratch." });
     }
     let rest = json!({
         "check": { "type": "object", "description": "For an answer you computed: a short Python script (SymPy is loaded) that prints that answer on its last line, written as `answer` is written (same number, same unit). The app runs it before the learner sees the question and refuses the call when the printed value and `answer` disagree. Leave it out when nothing is computed.", "properties": {
@@ -422,8 +422,9 @@ pub struct TutorOptions {
     /// A workspace folder is attached to the session (`workspace_write`).
     pub workspace: bool,
     /// The drawing format is offered (`Harness::draw_available`): `draw` in
-    /// `question_ask.format` with `rubric` and `figure`, and `criteria` on
-    /// `verdict_record`. Off, none of them is in the schemas.
+    /// `question_ask.format` with `rubric` and `figure`, `criteria` on
+    /// `verdict_record`, and the two web image tools ([`image_tools`]) in
+    /// Measure and Teach. Off, none of them is in the schemas.
     pub draw: bool,
     /// A drawing the learner sent still waits for its verdict. `criteria`
     /// is then on `verdict_record` even with `draw` off: the pad can go
@@ -546,6 +547,9 @@ pub fn tutor_tools(phase: Phase, options: TutorOptions) -> Vec<ToolSpec> {
         Phase::Close => t.push(session_end()),
         Phase::Plan | Phase::AwaitApproval => {}
     }
+    if options.draw && matches!(phase, Phase::Measure | Phase::Teach) {
+        t.extend(image_tools());
+    }
     t
 }
 
@@ -572,8 +576,9 @@ pub(crate) fn is_core_tutor_tool(name: &str) -> bool {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CoachOptions {
     /// The drawing problem type is offered: a one-at-a-time session, and
-    /// `Harness::draw_available`. Adds `draw` to `problem_commit.type` and
-    /// `criteria` to `problem_conclude`. Off, neither is in the schemas.
+    /// `Harness::draw_available`. Adds `draw` to `problem_commit.type` with
+    /// its `figure`, `criteria` to `problem_conclude`, and the two web image
+    /// tools ([`image_tools`]). Off, none of them is in the schemas.
     pub draw: bool,
     /// A card deck: `cards_commit` and `cards_grade` take the place of
     /// `problem_commit` and `problem_conclude`.
@@ -609,6 +614,9 @@ pub fn coach_tools(options: CoachOptions) -> Vec<ToolSpec> {
     } else {
         problem_tools(options.draw, options.draw || options.drawing_owed)
     };
+    if options.draw && !options.cards {
+        t.extend(image_tools());
+    }
     t.push(research_request());
     t.extend(file_tools());
     t.extend(library_tools());
@@ -649,6 +657,35 @@ fn card_tools() -> Vec<ToolSpec> {
     ]
 }
 
+/// `image_search` and `image_show` (`images.rs`): a real picture from the
+/// web for the learner to draw on. Offered exactly where the drawing format
+/// is ([`TutorOptions::draw`], [`CoachOptions::draw`]): the picture is
+/// there to be marked, and choosing it takes a model that can see.
+fn image_tools() -> [ToolSpec; 2] {
+    use crate::images::{CANDIDATES, SEARCHES_PER_TURN, SEARCH_TOOL, SHOW_TOOL};
+    [
+        tool(
+            SEARCH_TOOL,
+            &format!(
+                "Search the web for a real picture (a photograph, a scan, a published diagram) when the task is to find, mark, label or correct something on it. Returns up to {CANDIDATES} candidates to you alone: each picture, with the caption, source page and credit its source reports. The learner is shown nothing. At most {SEARCHES_PER_TURN} searches a turn. Look at the pictures, then show one with {SHOW_TOOL}."
+            ),
+            json!({ "query": { "type": "string", "description": "What to find, named as its source would name it, in a few words: `human heart anatomy diagram`, `Wheatstone bridge circuit`." } }),
+            &["query"],
+        ),
+        tool(
+            SHOW_TOOL,
+            &format!(
+                "Show the learner ONE candidate of {SEARCH_TOOL} as a figure, with its source and credit under it. Choose a picture in which what you will ask about is clearly visible. Returns the figure's artifact id; the picture follows as the learner sees it."
+            ),
+            json!({
+                "image": { "type": "string", "description": "The candidate's id from the search result, e.g. `img-1a2b3c4d5e`." },
+                "hideCaption": { "type": "boolean", "description": "true when the source's caption would give away what you are about to ask. The credit and the source stay." }
+            }),
+            &["image"],
+        ),
+    ]
+}
+
 /// `problem_commit` and `problem_conclude`. `draw`: the drawing type is
 /// offered ([`CoachOptions::draw`]). `criteria`: `problem_conclude` takes
 /// the marks on a drawing's rubric.
@@ -677,39 +714,43 @@ fn problem_tools(draw: bool, criteria: bool) -> Vec<ToolSpec> {
             "Draw problems only (required there for correct, partial and wrong): one entry per id of the problem's committed rubric, no more and no fewer. Every essential criterion met is correct; none met or partly met is wrong; otherwise partial. The app refuses a verdict the marks don't give, and any of these verdicts before the learner has sent a drawing.",
         );
     }
+    let mut commit = json!({
+        "problemId": { "type": "string", "description": "A set only: the id of the problem in the app's request that this one fulfils." },
+        "statement": { "type": "string", "description": "What the learner reads. Never names the target (except at cue distance 0)." },
+        "targets": { "type": "array", "items": { "type": "string" }, "description": "Graph node ids the problem exercises; must include the requested target." },
+        "hosts": { "type": "array", "items": { "type": "string" }, "description": "Graph node ids whose world the problem is set in." },
+        "layer": { "type": "string", "enum": ["recall", "discrimination", "composition"] },
+        "level": { "type": "string", "enum": ["explain", "use", "analyze", "design"] },
+        "cueDistance": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "isDistractor": { "type": "boolean" },
+        "type": kind,
+        "solution": { "type": "array", "items": { "type": "object", "properties": {
+            "move": { "type": "string" },
+            "usesNode": { "type": "string" },
+            "decisionPoint": { "type": "boolean" }
+        }, "required": ["move", "decisionPoint"] } },
+        "finalAnswer": { "type": "string" },
+        "acceptableVariants": strings(),
+        "rubric": { "type": "array", "description": rubric, "items": { "type": "object", "properties": {
+            "id": { "type": "string" },
+            "criterion": { "type": "string" },
+            "essential": { "type": "boolean" }
+        }, "required": ["id", "criterion", "essential"] } },
+        "check": { "type": "object", "description": "A script that computes the final answer on its own and prints it on its last line.", "properties": {
+            "language": { "type": "string", "enum": ["python"] },
+            "code": { "type": "string" }
+        }, "required": ["language", "code"] },
+        "surface": { "type": "string", "description": "The world the problem is set in, in a few words; a retest uses another." },
+        "marks": { "type": "integer", "minimum": 1, "maximum": 40, "description": "Exam paper only (required there): what the problem is worth, as on a past paper. The `rubric` is then its mark scheme." }
+    });
+    if draw {
+        commit["figure"] = json!({ "type": "string", "description": "draw only (optional): the artifact id of an image you showed with image_show. The app shows it under the statement and lays it under the learner's strokes. Leave it out for a drawing from scratch." });
+    }
     vec![
         tool(
             "problem_commit",
             "Commit the problem you wrote. The app checks it (a separate checker reads only the statement; your check script runs); only then does the learner see the statement. A refusal comes back here, privately: revise the problem or write a new one. In a set, give the `problemId` of the plan you are fulfilling.",
-            json!({
-                "problemId": { "type": "string", "description": "A set only: the id of the problem in the app's request that this one fulfils." },
-                "statement": { "type": "string", "description": "What the learner reads. Never names the target (except at cue distance 0)." },
-                "targets": { "type": "array", "items": { "type": "string" }, "description": "Graph node ids the problem exercises; must include the requested target." },
-                "hosts": { "type": "array", "items": { "type": "string" }, "description": "Graph node ids whose world the problem is set in." },
-                "layer": { "type": "string", "enum": ["recall", "discrimination", "composition"] },
-                "level": { "type": "string", "enum": ["explain", "use", "analyze", "design"] },
-                "cueDistance": { "type": "integer", "minimum": 0, "maximum": 3 },
-                "isDistractor": { "type": "boolean" },
-                "type": kind,
-                "solution": { "type": "array", "items": { "type": "object", "properties": {
-                    "move": { "type": "string" },
-                    "usesNode": { "type": "string" },
-                    "decisionPoint": { "type": "boolean" }
-                }, "required": ["move", "decisionPoint"] } },
-                "finalAnswer": { "type": "string" },
-                "acceptableVariants": strings(),
-                "rubric": { "type": "array", "description": rubric, "items": { "type": "object", "properties": {
-                    "id": { "type": "string" },
-                    "criterion": { "type": "string" },
-                    "essential": { "type": "boolean" }
-                }, "required": ["id", "criterion", "essential"] } },
-                "check": { "type": "object", "description": "A script that computes the final answer on its own and prints it on its last line.", "properties": {
-                    "language": { "type": "string", "enum": ["python"] },
-                    "code": { "type": "string" }
-                }, "required": ["language", "code"] },
-                "surface": { "type": "string", "description": "The world the problem is set in, in a few words; a retest uses another." },
-                "marks": { "type": "integer", "minimum": 1, "maximum": 40, "description": "Exam paper only (required there): what the problem is worth, as on a past paper. The `rubric` is then its mark scheme." }
-            }),
+            commit,
             &[
                 "statement",
                 "targets",
@@ -2067,6 +2108,54 @@ mod tests {
         );
         let conclude = spec(&on, "problem_conclude");
         assert!(conclude["properties"].get("criteria").is_some());
+    }
+
+    /// A picture to draw on is only of use where a drawing can be asked
+    /// for, and choosing one takes a model that can see. So the two image
+    /// tools, and the coach's `figure`, come and go with the drawing format
+    /// and reach no other agent.
+    #[test]
+    fn the_image_tools_come_with_the_drawing_format_and_reach_no_other_agent() {
+        let has = |tools: &[ToolSpec]| {
+            let search = tools.iter().any(|t| t.name == "image_search");
+            let show = tools.iter().any(|t| t.name == "image_show");
+            assert_eq!(search, show, "one image tool without the other");
+            search
+        };
+        // A drawing that still waits for its verdict keeps `criteria`, but
+        // no new drawing can be asked for, so no image is searched for.
+        let owed = TutorOptions {
+            drawing_owed: true,
+            ..Default::default()
+        };
+        for phase in [Phase::Measure, Phase::Teach] {
+            assert!(
+                !has(&tutor_tools(phase, TutorOptions::default())),
+                "{phase:?}"
+            );
+            assert!(!has(&tutor_tools(phase, owed)), "{phase:?}");
+            assert!(has(&tutor_tools(phase, TutorOptions::ALL)), "{phase:?}");
+        }
+        assert!(!has(&tutor_tools(Phase::Close, TutorOptions::ALL)));
+
+        let on = coach_tools(CoachOptions::DRAW);
+        assert!(has(&on));
+        let commit = spec(&on, "problem_commit");
+        assert!(commit["properties"].get("figure").is_some());
+        let owed = CoachOptions {
+            drawing_owed: true,
+            ..Default::default()
+        };
+        for options in [CoachOptions::default(), CoachOptions::CARDS, owed] {
+            let tools = coach_tools(options);
+            assert!(!has(&tools), "{options:?}");
+            assert!(
+                !wire(&tools, &["problem_commit"]).contains("figure"),
+                "{options:?}"
+            );
+        }
+        assert!(!has(&planner_tools()));
+        assert!(!has(&researcher_tools()));
     }
 
     /// The two agents never share a format's tools: cards are the coach's,

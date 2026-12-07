@@ -94,7 +94,14 @@ impl Default for Endpoints {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageSource {
     /// A display-sized image URL (a thumbnail where the service offers one).
+    /// Commons sizes its thumbnail to the width asked for; Brave's has one
+    /// fixed size.
     pub image_url: String,
+    /// The full-size image, set only where the thumbnail has a fixed small
+    /// size (Brave) and the service names the original. It may be any size
+    /// and on any host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_url: Option<String>,
     /// The page the image comes from.
     pub page_url: String,
     pub caption: String,
@@ -142,11 +149,13 @@ pub async fn search_at(
 }
 
 /// Image search: Brave images (with a key), then Wikimedia Commons.
-/// `limit` is clamped to 1–20.
+/// `limit` is clamped to 1–20. `width` is the thumbnail width asked of
+/// Commons, in pixels (a file narrower than that comes at its own width).
 pub async fn search_images(
     client: &Client,
     query: &str,
     limit: usize,
+    width: u32,
     at: &Endpoints,
 ) -> Result<ImageResponse, SearchError> {
     let limit = limit.clamp(1, 20);
@@ -158,7 +167,7 @@ pub async fn search_images(
             Err(e) => failures.push(e.to_string()),
         }
     }
-    match commons(client, query, limit, &at.commons).await {
+    match commons(client, query, limit, width, &at.commons).await {
         Ok(r) if !r.images.is_empty() => return Ok(r),
         Ok(_) => failures.push("commons: no results".to_owned()),
         Err(e) => failures.push(e.to_string()),
@@ -340,20 +349,21 @@ async fn brave_images(
     })
 }
 
-/// Brave `results[]`: `title`, `url` (the page), `thumbnail.src`, `source`.
+/// Brave `results[]`: `title`, `url` (the page), `thumbnail.src`, `source`,
+/// `properties.url` (the original).
 pub fn parse_brave_images(v: &serde_json::Value) -> Vec<ImageSource> {
     v.pointer("/results")
         .and_then(|r| r.as_array())
         .into_iter()
         .flatten()
         .filter_map(|r| {
-            let image_url = r
-                .pointer("/thumbnail/src")
-                .or_else(|| r.pointer("/properties/url"))?
-                .as_str()?;
+            let original = r.pointer("/properties/url").and_then(|u| u.as_str());
+            let thumbnail = r.pointer("/thumbnail/src").and_then(|u| u.as_str());
+            let image_url = thumbnail.or(original)?;
             let page_url = r.get("url")?.as_str()?;
             Some(ImageSource {
                 image_url: image_url.to_owned(),
+                full_url: original.filter(|o| *o != image_url).map(str::to_owned),
                 page_url: page_url.to_owned(),
                 caption: decode_entities(&strip_tags(
                     r.get("title").and_then(|t| t.as_str()).unwrap_or_default(),
@@ -372,6 +382,7 @@ async fn commons(
     client: &Client,
     query: &str,
     limit: usize,
+    width: u32,
     endpoint: &str,
 ) -> Result<ImageResponse, SearchError> {
     let fail = |message: String| SearchError::Provider {
@@ -379,6 +390,7 @@ async fn commons(
         message,
     };
     let limit = limit.to_string();
+    let width = width.to_string();
     let v: serde_json::Value = client
         .get(endpoint)
         .query(&[
@@ -391,7 +403,7 @@ async fn commons(
             ("gsrlimit", limit.as_str()),
             ("prop", "imageinfo"),
             ("iiprop", "url|mime|extmetadata"),
-            ("iiurlwidth", "480"),
+            ("iiurlwidth", width.as_str()),
         ])
         .header("User-Agent", USER_AGENT)
         .timeout(TIMEOUT)
@@ -447,6 +459,7 @@ pub fn parse_commons(v: &serde_json::Value) -> Vec<ImageSource> {
             };
             Some(ImageSource {
                 image_url: image_url.to_owned(),
+                full_url: None,
                 page_url: page_url.to_owned(),
                 caption: truncate(&caption, 300),
                 credit,
@@ -601,7 +614,7 @@ mod tests {
     #[test]
     fn brave_image_hits_need_a_page_and_an_image_url() {
         let v = serde_json::json!({ "results": [
-            { "title": "Gothic &amp; <b>nave</b>", "url": "https://p/1", "thumbnail": { "src": "https://t/1" }, "source": "p.example" },
+            { "title": "Gothic &amp; <b>nave</b>", "url": "https://p/1", "thumbnail": { "src": "https://t/1" }, "properties": { "url": "https://o/1" }, "source": "p.example" },
             { "title": "no page", "thumbnail": { "src": "https://t/2" } },
             { "title": "original only", "url": "https://p/3", "properties": { "url": "https://o/3" }, "source": "" },
         ]});
@@ -609,7 +622,11 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].caption, "Gothic & nave");
         assert_eq!(r[0].credit.as_deref(), Some("p.example"));
+        // The thumbnail is what is shown small; the original is kept beside it.
+        assert_eq!(r[0].image_url, "https://t/1");
+        assert_eq!(r[0].full_url.as_deref(), Some("https://o/1"));
         assert_eq!(r[1].image_url, "https://o/3");
+        assert_eq!(r[1].full_url, None);
         assert_eq!(r[1].credit, None);
     }
 }

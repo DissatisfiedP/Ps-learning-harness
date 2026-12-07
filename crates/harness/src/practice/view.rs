@@ -116,6 +116,10 @@ pub struct ProblemView {
     pub posed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marks: Option<u32>,
+    /// A drawing problem's figure, once posed: the id of the session
+    /// artifact shown under the statement and laid under the strokes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub figure: Option<String>,
     /// A card of a deck (`type: "card"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub card: Option<CardView>,
@@ -330,6 +334,7 @@ fn problem_view(map: &KnowledgeMap, r: &ProblemRecord) -> ProblemView {
         hints: r.hints.len(),
         posed_at: r.posed_at.clone(),
         marks: problem.and_then(|p| p.marks),
+        figure: problem.and_then(|p| p.figure.clone()),
         card: card_view(r).filter(|_| posed),
         result,
     }
@@ -728,6 +733,7 @@ mod tests {
             check: None,
             surface: "lamps".into(),
             marks: None,
+            figure: None,
         }
     }
 

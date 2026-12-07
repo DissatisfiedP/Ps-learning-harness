@@ -46,6 +46,7 @@ use serde_json::{json, Value};
 
 use super::{blocking, done, fail, ready, NativeEnv, NativePackage};
 use crate::attachments::NO_VISION;
+use crate::images::{encode_fit, image_mime, DISPLAY_PX, EMBED_BUDGET};
 use crate::plugins::{ArtifactPayload, Plugin, PluginContext, PluginManifest, ToolFuture};
 use providers::{ContentBlock, ToolSpec};
 
@@ -53,13 +54,6 @@ use providers::{ContentBlock, ToolSpec};
 pub const ROOT: &str = "image-sets";
 /// Largest image file a set may use (the attachment cap, §4.25).
 pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
-/// Longest side of an image as embedded in a figure.
-pub const DISPLAY_PX: u32 = 360;
-/// Total bytes of `data:` URIs one figure may embed: under the 256 KiB caps
-/// on the fallback SVG and on artifact data, with room for the markup.
-pub const EMBED_BUDGET: usize = 232 * 1024;
-/// Longest sides tried, in order, when an image must shrink to its budget.
-const SIDES: [u32; 7] = [DISPLAY_PX, 280, 220, 170, 130, 100, 80];
 /// Most images one drill embeds.
 const MAX_DRILL_IMAGES: usize = 36;
 /// Most images [`import`] copies.
@@ -86,20 +80,6 @@ type Set = BTreeMap<String, Vec<PathBuf>>;
 
 fn hidden(name: &str) -> bool {
     name.starts_with('.')
-}
-
-pub(crate) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
 }
 
 fn has_image_ext(path: &Path) -> bool {
@@ -467,7 +447,8 @@ pub fn plan_drill(
 }
 
 /// An image file as a `data:` URI of at most `budget` bytes, for the figure
-/// and the view (see [`encode_fit`]).
+/// and the view (see [`encode_fit`]): one image among others, so at most
+/// [`DISPLAY_PX`] on its longest side.
 pub fn data_uri(path: &Path, budget: usize) -> Result<String, String> {
     let name = path
         .file_name()
@@ -476,40 +457,7 @@ pub fn data_uri(path: &Path, budget: usize) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("can't read `{name}` ({e})"))?;
     let mime = image_mime(&bytes)
         .ok_or_else(|| format!("`{name}` is not a PNG, JPEG, GIF or WebP image"))?;
-    encode_fit(&bytes, mime, budget).map_err(|e| format!("`{name}`: {e}"))
-}
-
-/// Image bytes as a `data:` URI of at most `budget` bytes. A PNG or JPEG
-/// that is small enough in both pixels ([`DISPLAY_PX`]) and bytes is kept
-/// as it is; otherwise it becomes a JPEG at the largest of [`SIDES`] that
-/// fits. GIF and WebP (not decodable here) are kept only when they fit.
-pub(crate) fn encode_fit(bytes: &[u8], mime: &str, budget: usize) -> Result<String, String> {
-    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
-    let uri_len = |n: usize, mime: &str| "data:;base64,".len() + mime.len() + n.div_ceil(3) * 4;
-    if !matches!(mime, "image/png" | "image/jpeg") {
-        if uri_len(bytes.len(), mime) <= budget {
-            return Ok(format!("data:{mime};base64,{}", b64(bytes)));
-        }
-        return Err("a GIF or WebP image too large to show here; use a PNG or JPEG".into());
-    }
-    let img =
-        image::load_from_memory(bytes).map_err(|e| format!("the image can't be decoded ({e})"))?;
-    let longest = img.width().max(img.height());
-    if longest <= DISPLAY_PX && uri_len(bytes.len(), mime) <= budget {
-        return Ok(format!("data:{mime};base64,{}", b64(bytes)));
-    }
-    for side in SIDES {
-        let side = side.min(longest);
-        let thumb = img.thumbnail(side, side).to_rgb8();
-        let mut out = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
-            .encode_image(&thumb)
-            .map_err(|e| format!("the image can't be re-encoded ({e})"))?;
-        if uri_len(out.len(), "image/jpeg") <= budget {
-            return Ok(format!("data:image/jpeg;base64,{}", b64(&out)));
-        }
-    }
-    Err("the image can't be shrunk enough to show here".into())
+    encode_fit(&bytes, mime, budget, DISPLAY_PX).map_err(|e| format!("`{name}`: {e}"))
 }
 
 /// An image's name in its label folder: how graded items and
@@ -1599,7 +1547,8 @@ pub fn show_tool(
         }
         panels.push(Panel {
             label: &s.label,
-            uri: encode_fit(&bytes, mime, budget).map_err(|e| format!("`{}`: {e}", s.image))?,
+            uri: encode_fit(&bytes, mime, budget, DISPLAY_PX)
+                .map_err(|e| format!("`{}`: {e}", s.image))?,
             // Unknown size: the frame's shape, and the image fits itself in.
             size: size.unwrap_or((4, 3)),
             marks: &s.marks,
@@ -2158,7 +2107,7 @@ mod tests {
             .copied()
             .chain(std::iter::repeat_n(0, 4000))
             .collect::<Vec<u8>>();
-        let err = encode_fit(&gif, "image/gif", 1000).unwrap_err();
+        let err = encode_fit(&gif, "image/gif", 1000, DISPLAY_PX).unwrap_err();
         assert!(err.contains("GIF or WebP"), "{err}");
     }
 
@@ -2792,7 +2741,7 @@ mod tests {
             ]
         };
         let ops = session(&looked.content, false);
-        let messages = conversation_with(&ops, Some(&repo), true, true, &[]);
+        let messages = conversation_with(&ops, Some(&repo), true, true, &[], None);
         let at = messages
             .iter()
             .position(|m| matches!(m.content[..], [ContentBlock::ToolResult { .. }]))
@@ -2838,7 +2787,7 @@ mod tests {
         let finished = ["s1".to_owned()];
         let done = format!(
             "{:?}",
-            conversation_with(&ops, Some(&repo), true, true, &finished)
+            conversation_with(&ops, Some(&repo), true, true, &finished, None)
         );
         assert_eq!(done.matches("Image {").count(), 0, "{done}");
         for line in [
@@ -2850,7 +2799,7 @@ mod tests {
         // The role's model was changed to one that can't see images.
         let blind = format!(
             "{:?}",
-            conversation_with(&ops, Some(&repo), false, true, &[])
+            conversation_with(&ops, Some(&repo), false, true, &[], None)
         );
         assert_eq!(blind.matches("Image {").count(), 0, "{blind}");
         assert!(
@@ -2873,7 +2822,8 @@ mod tests {
                 Some(&repo),
                 true,
                 true,
-                &[]
+                &[],
+                None
             )
         );
         assert!(
@@ -2903,7 +2853,7 @@ mod tests {
         std::fs::remove_file(&wide).unwrap();
         let gone = format!(
             "{:?}",
-            conversation_with(&ops, Some(&repo), true, true, &[])
+            conversation_with(&ops, Some(&repo), true, true, &[], None)
         );
         assert_eq!(gone.matches("Image {").count(), 1, "{gone}");
         assert!(gone.contains("[set image `crow` wide.png] ("), "{gone}");

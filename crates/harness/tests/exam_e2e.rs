@@ -519,6 +519,9 @@ async fn a_paper_runs_from_coverage_targets_to_the_deadline_hand_in_to_marked_ou
     let goal = exam_session(&r, 10).await;
     queue_paper(&r);
     queue_review(&r);
+    // A pad on this screen (and a model that may see) opens the drawing
+    // format for a one-at-a-time session. A paper is not one.
+    r.h.set_scratch_pad(true);
 
     let summary = r.h.start_exam(&goal, BUDGET_MIN, Some(3)).await.unwrap();
     let id = summary.id;
@@ -541,6 +544,19 @@ async fn a_paper_runs_from_coverage_targets_to_the_deadline_hand_in_to_marked_ou
     assert!(system.contains("## Exam paper"), "{system}");
     assert!(system.contains("45 minutes for 3 problems"), "{system}");
     assert!(system.contains("No past papers"), "{system}");
+    // A paper is marked once, at the end: no drawing problem, and so no
+    // web image to find for one, in the tools or in the prompt.
+    let names = tool_names(&coach[0]);
+    assert!(
+        !names
+            .iter()
+            .any(|n| n == "image_search" || n == "image_show"),
+        "{names:?}"
+    );
+    assert!(
+        !system.contains("image_search") && !system.contains("`type: \"draw\"`"),
+        "a paper's coach is told about drawing"
+    );
 
     // The paper is open: the clock started when the last problem was posed.
     let v = view(&r.h, &id);

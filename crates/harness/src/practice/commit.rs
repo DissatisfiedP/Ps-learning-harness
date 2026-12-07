@@ -29,6 +29,10 @@ pub struct Expect<'a> {
     /// one-at-a-time session on a screen with a scratch pad and a model
     /// that can see. Elsewhere `type: "draw"` is an unknown type.
     pub draw: bool,
+    /// The session's figures that can lie under a drawing (artifact ids
+    /// whose fallback is an SVG picture): what a draw problem's `figure`
+    /// may name.
+    pub figures: &'a [String],
 }
 
 fn live(map: &KnowledgeMap, id: &str) -> Option<String> {
@@ -225,6 +229,28 @@ pub fn validate(args: &Value, expect: &Expect) -> Result<Problem, Vec<String>> {
     } else {
         rubric(args, &mut problems)
     };
+    // A draw problem may put an image the coach showed under the strokes.
+    // The field exists only where the type does; elsewhere it is ignored
+    // like any field the schema doesn't have.
+    let figure = match args.get("figure").filter(|v| expect.draw && !v.is_null()) {
+        None => None,
+        Some(_) if kind != ProblemType::Draw => {
+            problems.push("only a draw problem takes `figure`: leave it out".into());
+            None
+        }
+        Some(v) => {
+            let id = v.as_str().map(str::trim).unwrap_or_default();
+            if expect.figures.iter().any(|f| f == id) {
+                Some(id.to_owned())
+            } else {
+                problems.push(format!(
+                    "`figure` `{}` is not a figure of this session that can lie under a drawing (the artifact id image_show returned); leave `figure` out for a drawing from scratch",
+                    crate::agent::clip(id, 80)
+                ));
+                None
+            }
+        }
+    };
     if kind == ProblemType::Design && !rubric.iter().any(|c| c.essential) {
         problems.push(
             "a design problem needs a `rubric` with at least one essential criterion (the constraints)"
@@ -282,6 +308,7 @@ pub fn validate(args: &Value, expect: &Expect) -> Result<Problem, Vec<String>> {
         check,
         surface: surface.unwrap_or_default(),
         marks,
+        figure,
     })
 }
 
@@ -527,6 +554,7 @@ mod tests {
                 held: &held,
                 original_surface: None,
                 draw: false,
+                figures: &[],
             },
         )
     }
@@ -560,6 +588,7 @@ mod tests {
                     held: &held,
                     original_surface: None,
                     draw: false,
+                    figures: &[],
                 },
             )
         };
@@ -756,6 +785,7 @@ mod tests {
             held: &held,
             original_surface: Some("Projectile"),
             draw: false,
+            figures: &[],
         };
         let p = validate(&good(), &expect).unwrap_err();
         assert!(p.iter().any(|m| m.contains("retest")), "{p:?}");
@@ -769,6 +799,7 @@ mod tests {
 
     /// [`run`] where the drawing type is offered.
     fn run_offered(args: &Value) -> Result<Problem, Vec<String>> {
+        let figures = ["A1".to_owned()];
         let held: HashSet<String> = ["velocity".to_owned()].into();
         let map = map();
         let plan = plan();
@@ -778,6 +809,7 @@ mod tests {
             held: &held,
             original_surface: None,
             draw: true,
+            figures: &figures,
         };
         validate(args, &expect)
     }
@@ -806,6 +838,22 @@ mod tests {
         let ok = run_offered(&full).unwrap();
         assert_eq!(ok.kind, ProblemType::Draw);
         assert_eq!(ok.rubric.len(), 2);
+        assert_eq!(ok.figure, None, "a drawing from scratch");
+
+        // A figure under the strokes is one the session has; a problem that
+        // is not drawn has nothing to lay one under.
+        let on = with(full.clone(), "figure", json!("A1"));
+        assert_eq!(run_offered(&on).unwrap().figure.as_deref(), Some("A1"));
+        let stale = with(full.clone(), "figure", json!("img-0000000000"));
+        let said = run_offered(&stale).unwrap_err().join("\n");
+        assert!(said.contains("leave `figure` out"), "{said}");
+        let typed = with(
+            with(good(), "figure", json!("A1")),
+            "type",
+            json!("standard"),
+        );
+        let said = run_offered(&typed).unwrap_err().join("\n");
+        assert!(said.contains("only a draw problem"), "{said}");
 
         // What a correct drawing shows is the key; a script or marks judge
         // a value, which a drawing is not.
