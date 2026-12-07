@@ -110,6 +110,8 @@ fn open_problem_text(r: &ProblemRecord) -> Option<String> {
             super::ProblemType::Standard => "standard",
             super::ProblemType::Critique => "critique",
             super::ProblemType::Design => "design",
+            super::ProblemType::Draw => "draw",
+            super::ProblemType::Card => "card",
         },
         r.hints.len(),
         r.attempts.len(),
@@ -166,7 +168,9 @@ pub(crate) fn coach_state(
     let format = match s.format() {
         Format::Set => format!("set of {}", s.size.unwrap_or(0)),
         Format::Exam => "exam".to_owned(),
-        _ => "stream".to_owned(),
+        // The deck may be shorter than asked: one card per idea in the pool.
+        Format::Cards => format!("cards (a deck of {})", s.problems.len()),
+        Format::Stream | Format::Check | Format::Predict => "stream".to_owned(),
     };
     out.push_str(&format!("- Format: {format}\n"));
     if s.wrap_up {
@@ -247,9 +251,13 @@ pub(crate) fn coach_state(
                 ));
             }
         }
+        // A card names its idea: no host is chosen for it.
+        let hosted: &[&ProblemRecord] = if s.is_cards() { &[] } else { &writing };
         let mut seen: HashSet<String> = HashSet::new();
-        out.push_str("\n## Host candidates\n");
-        for r in &writing {
+        if !hosted.is_empty() {
+            out.push_str("\n## Host candidates\n");
+        }
+        for r in hosted {
             let t = map.canonical(&r.plan.target);
             if !seen.insert(t.clone()) {
                 continue;
@@ -265,7 +273,9 @@ pub(crate) fn coach_state(
     }
 
     // The open problem(s), with the answer key.
-    if s.is_set() && s.set_submitted {
+    if s.is_cards() {
+        out.push_str(&super::cards::pinned_text(s));
+    } else if s.is_set() && s.set_submitted {
         out.push_str("\n## The set (submitted: review it now)\n");
         for r in &s.problems {
             if r.status() == Status::Concluded {
@@ -301,6 +311,14 @@ pub(crate) fn coach_state(
         out.push_str("\n## Open problem (private: the learner has not seen the solution)\n");
         if let Some(text) = open_problem_text(r) {
             out.push_str(&text);
+        }
+        if r.is_draw() {
+            let drawing = if r.drawn() {
+                "The learner has sent a drawing: judge it by the rubric above, one mark per criterion.\n"
+            } else {
+                "The learner has not sent a drawing yet: no correct, partial or wrong verdict before one.\n"
+            };
+            out.push_str(drawing);
         }
     }
 
@@ -441,6 +459,11 @@ fn duration_sec(r: &ProblemRecord, format: Format) -> u32 {
 }
 
 /// The outcome a concluded problem appends to `practice/outcomes.jsonl`.
+/// A card comes out as `format: cards`, layer `recall`, cue distance 0, no
+/// confidence, no hint and no duration, from its plan and its attempt. A
+/// drawing whose criteria were marked comes out as `grader: vision` with
+/// its score; one given up on or skipped was never looked at, so it keeps
+/// the rubric grader.
 pub(crate) fn outcome_for(
     session_id: &str,
     format: Format,
@@ -450,6 +473,13 @@ pub(crate) fn outcome_for(
     at: &str,
 ) -> Outcome {
     let no_answer = matches!(c.verdict, Verdict::Dontknow | Verdict::Dismissed);
+    let grader = if p.kind == super::ProblemType::Draw && c.score.is_some() {
+        learner::Grader::Vision
+    } else if p.rubric.is_empty() {
+        learner::Grader::Committed
+    } else {
+        learner::Grader::Rubric
+    };
     Outcome {
         op_id: r.id.clone(),
         at: at.to_owned(),
@@ -465,13 +495,10 @@ pub(crate) fn outcome_for(
         hint_rung: c.hint_rung,
         miss_class: c.miss_class,
         misconception: c.misconception.clone(),
-        grader: if p.rubric.is_empty() {
-            learner::Grader::Committed
-        } else {
-            learner::Grader::Rubric
-        },
+        grader,
         duration_sec: duration_sec(r, format),
         level: Some(p.level),
+        score: c.score,
     }
 }
 
@@ -563,6 +590,21 @@ impl Harness {
         if calibrated.0 {
             flags.insert("calibration".into());
         }
+        // The drawing type needs a session graded one problem at a time (a
+        // set and a paper are graded once, at the end, with no exchange in
+        // which a misread drawing can be caught), a pad on this screen and
+        // a model that can see. The card tools belong to a deck alone.
+        let cards = s.is_cards();
+        let draw = s.format() == Format::Stream && self.draw_available();
+        // A drawing problem posed while the pad was there is concluded with
+        // `criteria` wherever the session is now open.
+        let drawing_owed = s.open().is_some_and(ProblemRecord::is_draw);
+        if draw {
+            flags.insert("draw".into());
+        }
+        if cards {
+            flags.insert("cards".into());
+        }
         let mut values = TemplateValues::new();
         values.set("session_state", calibrated.1);
         self.apply_writing_style(&mut flags, &mut values);
@@ -583,7 +625,12 @@ impl Harness {
             system.push_str(&fragments);
         }
         system.push_str(&self.library_prompt(ops, "coach")?);
-        let mut tools = tools::coach_tools();
+        let options = tools::CoachOptions {
+            draw,
+            cards,
+            drawing_owed,
+        };
+        let mut tools = tools::coach_tools(options);
         tools.extend(plugin_tools);
         Ok((system, tools))
     }
@@ -674,24 +721,21 @@ impl Harness {
             }
             let calls = reply.completion.tool_calls.clone();
             if calls.is_empty() || reply.completion.stop == StopReason::Refusal {
-                // A coach that talks while a problem is still owed is told to
-                // commit it, twice; then the turn fails readably.
-                if hide && reply.completion.stop != StopReason::Refusal {
-                    nudges += 1;
-                    if nudges > MAX_NUDGES {
-                        return Err(Error::Invalid(
-                            "the coach didn't commit a problem; try again".into(),
-                        ));
-                    }
-                    let mut m = sessions::new_message(
-                        Role::User,
-                        "Commit the problem with problem_commit (revise it if the last attempt was refused).".into(),
-                    );
-                    m.tag = Some(tag::NEXT.into());
-                    self.practice_append(session_id, Op::Message(m), false)?;
-                    continue;
+                // A coach that talks while a problem, a deck or a deck's
+                // grading is still owed is told to do it, twice; then the
+                // turn fails readably.
+                let refused = reply.completion.stop == StopReason::Refusal;
+                let Some((nudge, failure)) = owed(&s).filter(|_| !refused) else {
+                    return Ok(());
+                };
+                nudges += 1;
+                if nudges > MAX_NUDGES {
+                    return Err(Error::Invalid(failure.into()));
                 }
-                return Ok(());
+                let mut m = sessions::new_message(Role::User, nudge.into());
+                m.tag = Some(tag::NEXT.into());
+                self.practice_append(session_id, Op::Message(m), false)?;
+                continue;
             }
             let mut posed = false;
             for call in &calls {
@@ -781,7 +825,15 @@ impl Harness {
             )));
         }
         Ok(match name {
-            "problem_commit" => self.problem_commit(session_id, args).await?,
+            "problem_commit" => {
+                let draw = offers_draw(offered);
+                self.problem_commit(session_id, args, draw).await?
+            }
+            "cards_commit" => {
+                let (exec, posed) = self.cards_commit(session_id, args)?;
+                Ran { exec, posed }
+            }
+            "cards_grade" => Ran::plain(self.cards_grade(session_id, args)?),
             "problem_conclude" => Ran::plain(self.problem_conclude(session_id, args)?),
             "research_request" => Ran::plain(self.research_request(session_id, args)?),
             "file_find" | "file_read" => {
@@ -813,10 +865,13 @@ impl Harness {
 
     // ---- problem_commit ----------------------------------------------------
 
+    /// `draw`: the drawing type is offered to the coach this turn
+    /// ([`offers_draw`]).
     async fn problem_commit(
         self: &Arc<Self>,
         session_id: &str,
         args: &Value,
+        draw: bool,
     ) -> Result<Ran, Error> {
         let name = "problem_commit";
         let ops = self.store.ops(session_id)?;
@@ -883,6 +938,7 @@ impl Harness {
                 map: &map,
                 held: &held,
                 original_surface: original_surface.as_deref(),
+                draw,
             },
         ) {
             Ok(p) => p,
@@ -1181,6 +1237,46 @@ fn plugins_in_play(s: &PracticeState) -> Vec<String> {
     ids
 }
 
+const NUDGE_PROBLEM: &str =
+    "Commit the problem with problem_commit (revise it if the last attempt was refused).";
+const NUDGE_DECK: &str =
+    "Commit the deck with cards_commit: one card for each idea of the request (fix every card the last call was refused for).";
+const NUDGE_GRADES: &str =
+    "Grade the cards still open with cards_grade, each strictly against your committed back.";
+
+/// What a coach that answered without a tool call still owes: the nudge it
+/// is sent, and what the turn fails with when nudging did not help.
+fn owed(s: &PracticeState) -> Option<(&'static str, &'static str)> {
+    if s.cards_checking() {
+        return Some((NUDGE_GRADES, "the coach didn't grade the cards; try again"));
+    }
+    if s.writing().is_empty() {
+        return None;
+    }
+    if s.is_cards() {
+        return Some((NUDGE_DECK, "the coach didn't commit the deck; try again"));
+    }
+    Some((
+        NUDGE_PROBLEM,
+        "the coach didn't commit a problem; try again",
+    ))
+}
+
+/// Whether the tool list the coach was given offers the drawing type. The
+/// commit gate reads the schema the model read, so the two cannot disagree.
+fn offers_draw(offered: &[ToolSpec]) -> bool {
+    offered
+        .iter()
+        .filter(|t| t.name == "problem_commit")
+        .filter_map(|t| t.input_schema.pointer("/properties/type/enum"))
+        .filter_map(Value::as_array)
+        .any(|types| types.iter().any(|t| t == "draw"))
+}
+
+/// What a verdict on a drawing problem is told before a drawing was sent.
+const NO_DRAWING_YET: &str =
+    "the learner hasn't sent a drawing yet: a drawing problem is judged on the drawing. Ask for it, or conclude `dontknow` when they give up";
+
 /// Parse and gate a `problem_conclude` call against the problem's history.
 /// `by`: who concludes (`coach` | `app`).
 pub(crate) fn conclusion_from(
@@ -1303,6 +1399,28 @@ pub(crate) fn conclusion_from(
             Some(awarded)
         }
     };
+    // A drawing problem is judged on the drawing, by the rubric committed
+    // with it (`crate::drawing`): a verdict on the work needs a submission
+    // that carried a picture, one mark per committed criterion, and the
+    // verdict those marks give. Giving up or skipping needs none of it.
+    let draw = r.is_draw();
+    if !draw && args.get("criteria").is_some_and(|c| !c.is_null()) {
+        return Err("only a draw problem is concluded with `criteria`: leave it out".into());
+    }
+    let judged = matches!(
+        verdict,
+        Verdict::Correct | Verdict::Partial | Verdict::Wrong
+    );
+    let (criteria, score) = if draw && judged {
+        if !r.drawn() {
+            return Err(NO_DRAWING_YET.into());
+        }
+        let rubric = r.problem().map_or(&[][..], |p| p.rubric.as_slice());
+        let (marks, score) = crate::drawing::grade(args, rubric, verdict)?;
+        (marks, Some(score))
+    } else {
+        (Vec::new(), None)
+    };
     Ok(Conclusion {
         verdict,
         hint_rung,
@@ -1314,6 +1432,8 @@ pub(crate) fn conclusion_from(
         confidence: None,
         by: by.to_owned(),
         marks_awarded,
+        criteria,
+        score,
     })
 }
 
@@ -1382,6 +1502,7 @@ mod tests {
         r.attempts.push(Attempt {
             text: "t = 2".into(),
             confidence: Some(70),
+            drawn: false,
             at: "2026-11-14T10:00:42Z".into(),
         });
         r
@@ -1593,5 +1714,113 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("- Format: stream"));
+    }
+
+    /// [`record`] as a drawing problem with two committed criteria.
+    fn draw_record() -> ProblemRecord {
+        let mut r = record();
+        if let Some(c) = r.commit.as_mut() {
+            c.problem.kind = ProblemType::Draw;
+            c.problem.rubric = vec![
+                crate::practice::Criterion {
+                    id: "axes".into(),
+                    criterion: "Both axes are drawn".into(),
+                    essential: true,
+                },
+                crate::practice::Criterion {
+                    id: "peak".into(),
+                    criterion: "The curve has one maximum".into(),
+                    essential: false,
+                },
+            ];
+        }
+        r
+    }
+
+    /// A submission that carried a picture.
+    fn drew(mut r: ProblemRecord) -> ProblemRecord {
+        r.attempts.push(Attempt {
+            text: "see the drawing".into(),
+            confidence: Some(70),
+            drawn: true,
+            at: "2026-11-14T10:00:42Z".into(),
+        });
+        r
+    }
+
+    /// A `problem_conclude` call marking the two criteria of [`draw_record`].
+    fn marked(verdict: &str, axes: &str, peak: &str) -> Value {
+        let mut args = json!({ "verdict": verdict, "hintRung": null, "note": "n", "criteria": [
+            { "id": "axes", "mark": axes, "seen": "two lines with arrows" },
+            { "id": "peak", "mark": peak, "seen": "one hump" }
+        ]});
+        if verdict != "correct" {
+            args["missClass"] = json!("execution");
+        }
+        args
+    }
+
+    /// A drawing problem is judged on the drawing: no verdict on the work
+    /// before a picture was sent, one mark per committed criterion, and the
+    /// verdict the marks give. The outcome records that a picture was read.
+    #[test]
+    fn a_draw_problem_is_concluded_on_a_drawing_by_its_committed_criteria() {
+        // Typed text only: the coach may not judge it, but a give-up ends it.
+        let dry = tried(draw_record());
+        let said = why(marked("correct", "met", "met"), &dry);
+        assert!(said.contains("hasn't sent a drawing yet"), "{said}");
+        let gave_up = json!({ "verdict": "dontknow", "hintRung": null, "missClass": "cue" });
+        let c = conclusion_from(&gave_up, &dry, "coach").unwrap();
+        assert!(c.criteria.is_empty() && c.score.is_none());
+        let p = dry.problem().unwrap();
+        let o = outcome_for("s1", Format::Stream, &dry, p, &c, "2026-11-14T10:01:00Z");
+        assert_eq!(o.grader, learner::Grader::Rubric, "no picture was read");
+        assert_eq!(o.score, None);
+
+        let r = drew(draw_record());
+        let bare = json!({ "verdict": "correct", "hintRung": null, "note": "n" });
+        assert!(why(bare, &r).contains("give `criteria`"));
+        let said = why(marked("correct", "partly", "met"), &r);
+        assert!(said.contains("give `partial`, not `correct`"), "{said}");
+        let c = conclusion_from(&marked("partial", "partly", "met"), &r, "coach").unwrap();
+        assert_eq!((c.criteria.len(), c.score), (2, Some(75)));
+        let p = r.problem().unwrap();
+        let o = outcome_for("s1", Format::Stream, &r, p, &c, "2026-11-14T10:01:00Z");
+        assert_eq!(o.grader, learner::Grader::Vision);
+        assert_eq!(o.score, Some(75));
+        assert_eq!(o.verdict, Verdict::Partial);
+
+        // Criteria on any other problem are refused, not ignored.
+        let plain = tried(record());
+        let said = why(marked("correct", "met", "met"), &plain);
+        assert!(said.contains("only a draw problem"), "{said}");
+    }
+
+    /// A card's outcome is what the scheduler reads a deck by: recall of a
+    /// named idea, with no confidence, no hint and no timing.
+    #[test]
+    fn a_card_outcome_is_recall_at_cue_distance_zero_with_no_confidence() {
+        let mut r = record();
+        if let Some(c) = r.commit.as_mut() {
+            c.problem.kind = ProblemType::Card;
+            c.problem.cue_distance = 0;
+            c.problem.level = Level::Explain;
+        }
+        r.attempts.push(Attempt {
+            text: "v = ir".into(),
+            confidence: None,
+            drawn: false,
+            at: "2026-11-14T10:00:42Z".into(),
+        });
+        let matched = json!({ "verdict": "correct", "hintRung": null });
+        let c = conclusion_from(&matched, &r, "app").unwrap();
+        let p = r.problem().unwrap();
+        let o = outcome_for("s1", Format::Cards, &r, p, &c, "2026-11-14T10:01:00Z");
+        assert_eq!((o.format, o.layer), (Format::Cards, Layer::Recall));
+        assert_eq!((o.cue_distance, o.level), (Some(0), Some(Level::Explain)));
+        assert_eq!((o.confidence, o.hint_rung), (None, None));
+        assert_eq!(o.duration_sec, 0);
+        assert_eq!(o.grader, learner::Grader::Committed);
+        assert_eq!(learner::rating(&o), learner::Rating::Good);
     }
 }

@@ -32,11 +32,14 @@
 //! - [`answer`]: the answer check by code;
 //! - [`checker`]: the two-turn problem checker;
 //! - [`coach`]: prompt composition, the turn loop and the coach's tools;
+//! - `cards`: the card deck (architecture §4.13): `cards_commit`,
+//!   the answer command that runs no model, and `cards_grade`;
 //! - [`view`]: `PracticeView` and the learner-safe op filter;
 //! - [`api`]: the learner's commands.
 
 pub mod answer;
 mod api;
+mod cards;
 pub mod checker;
 mod coach;
 pub mod commit;
@@ -57,6 +60,10 @@ pub use view::PracticeView;
 pub const SET_SIZE: std::ops::RangeInclusive<u32> = 2..=10;
 /// Set length when the learner doesn't choose.
 pub const DEFAULT_SET_SIZE: u32 = 5;
+/// Fewest and most cards in a deck.
+pub const CARDS_SIZE: std::ops::RangeInclusive<u32> = 5..=20;
+/// Deck length when the learner doesn't choose.
+pub const DEFAULT_CARDS_SIZE: u32 = 10;
 /// The furthest cue distance from the lesson (§4.11).
 pub const MAX_CUE: u8 = 3;
 /// `ProblemPlan::why` of an exam paper's problems: past-paper style, marks
@@ -107,6 +114,13 @@ pub enum ProblemType {
     Standard,
     Critique,
     Design,
+    /// The answer is a drawing from the scratch pad, judged against the
+    /// committed rubric (`crate::drawing`). One-at-a-time sessions only.
+    Draw,
+    /// A card of a deck: `statement` is the front, `final_answer` the back,
+    /// `acceptable_variants` the other accepted wordings. Committed by
+    /// `cards_commit`, never by `problem_commit`.
+    Card,
 }
 
 /// One solution move; `decision_point` marks where a new idea has to come to
@@ -214,6 +228,12 @@ pub struct Conclusion {
     /// Exam papers only: the marks the coach awarded, at most the problem's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks_awarded: Option<u32>,
+    /// A drawing problem: the coach's mark on each committed criterion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<crate::drawing::CriterionMark>,
+    /// A drawing problem: the share of criteria met, 0–100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u8>,
 }
 
 /// One answer of a submitted set.
@@ -295,6 +315,10 @@ pub enum PracticeEvent {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confidence: Option<u8>,
+        /// The submission carried at least one picture. A drawing problem
+        /// is judged only after one that did.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        drawn: bool,
     },
     /// The learner skipped the problem.
     #[serde(rename_all = "camelCase")]
@@ -385,6 +409,9 @@ pub mod tag {
     pub const SET: &str = "practice-set";
     /// The app asks for the closing turn: never shown.
     pub const END: &str = "practice-end";
+    /// The app hands the coach the card answers code could not match, with
+    /// the committed backs: never shown, its text never sent to the UI.
+    pub const CARDS: &str = "practice-cards";
 }
 
 #[cfg(test)]
@@ -398,6 +425,7 @@ mod tests {
             problem_id: "p1".into(),
             text: "6 V".into(),
             confidence: Some(70),
+            drawn: false,
         }));
         let line = serde_json::to_value(&op).unwrap();
         assert_eq!(line["op"], "practice");
@@ -429,5 +457,47 @@ mod tests {
             panic!("not a practice op");
         };
         assert_eq!(p.problem_id(), Some("p1"));
+        let PracticeEvent::Conclude { conclusion, .. } = &p.event else {
+            panic!("not a conclusion");
+        };
+        assert!(conclusion.criteria.is_empty() && conclusion.score.is_none());
+        // Written back, it gains none of the fields it never had.
+        let again = serde_json::to_string(&p).unwrap();
+        assert!(!again.contains("criteria") && !again.contains("score"));
+    }
+
+    /// Sessions written before drawing problems hold attempts with no
+    /// `drawn`; they must load, and a typed attempt must not write the field.
+    #[test]
+    fn an_attempt_without_drawn_reads_from_an_older_line() {
+        let line = serde_json::json!({
+            "op": "practice", "opId": "x", "at": "2026-11-14T10:00:00Z", "event": "attempt",
+            "problemId": "p1", "text": "6 V"
+        });
+        let Op::Practice(p) = serde_json::from_value::<Op>(line).unwrap() else {
+            panic!("not a practice op");
+        };
+        let PracticeEvent::Attempt { drawn, .. } = &p.event else {
+            panic!("not an attempt");
+        };
+        assert!(!drawn);
+        assert!(!serde_json::to_string(&p).unwrap().contains("drawn"));
+
+        let with = PracticeOp::new(PracticeEvent::Attempt {
+            problem_id: "p1".into(),
+            text: "see the sketch".into(),
+            confidence: None,
+            drawn: true,
+        });
+        let line = serde_json::to_value(&with).unwrap();
+        assert_eq!(line["drawn"], true);
+    }
+
+    #[test]
+    fn the_new_problem_types_and_the_deck_format_keep_their_wire_names() {
+        let name = |t: ProblemType| serde_json::to_value(t).unwrap();
+        assert_eq!(name(ProblemType::Draw), "draw");
+        assert_eq!(name(ProblemType::Card), "card");
+        assert_eq!(serde_json::to_value(Format::Cards).unwrap(), "cards");
     }
 }

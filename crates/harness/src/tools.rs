@@ -42,13 +42,54 @@ fn choice_ask() -> ToolSpec {
     )
 }
 
-fn question_ask(roles: &[&str], teach: bool) -> ToolSpec {
+/// The rubric a drawing question commits (`drawing::rubric_from`).
+fn draw_rubric(description: &str) -> Value {
+    json!({ "type": "array", "minItems": 2, "maxItems": 6, "description": description,
+        "items": { "type": "object", "properties": {
+            "id": { "type": "string" },
+            "criterion": { "type": "string" },
+            "essential": { "type": "boolean" }
+        }, "required": ["id", "criterion", "essential"] } })
+}
+
+/// The marks a drawing is graded by (`drawing::marks_from`).
+fn draw_criteria(description: &str) -> Value {
+    json!({ "type": "array", "description": description,
+        "items": { "type": "object", "properties": {
+            "id": { "type": "string", "description": "The id of a criterion of the committed rubric." },
+            "mark": { "type": "string", "enum": ["met", "partly", "missing"] },
+            "seen": { "type": "string", "description": "What in the drawing earns the mark (at most 300 characters). Required for met and partly. The learner reads it." }
+        }, "required": ["id", "mark"] } })
+}
+
+/// `draw`: the drawing format is offered (`Harness::draw_available`). When it
+/// is not, the `draw` value and its fields are absent from the schema.
+fn question_ask(roles: &[&str], teach: bool, draw: bool) -> ToolSpec {
+    let formats: &[&str] = if draw {
+        &["free", "choice", "multi", "draw"]
+    } else {
+        &["free", "choice", "multi"]
+    };
+    let answer = if draw {
+        "Your committed answer, stated once. Required for free, choice and draw; not used by multi. For choice format, the exact text of the correct option. For draw, what a correct drawing shows, in words."
+    } else {
+        "Your committed answer, stated once. Required for free and choice; not used by multi. For choice format, the exact text of the correct option."
+    };
     let mut props = json!({
         "role": { "type": "string", "enum": roles },
-        "format": { "type": "string", "enum": ["free", "choice"] },
+        "format": { "type": "string", "enum": formats },
         "prompt": { "type": "string", "description": "The question alone, as final copy: one case stated once, the data it needs, then the single thing asked. The learner reads this exactly as written, so never a false start or a correction (the app refuses one). Feedback on the last answer and any teaching go in your message text before this call, never here." },
         "options": strings(),
-        "answer": { "type": "string", "description": "Your committed answer, stated once; for choice format, the exact text of the correct option." },
+        "answer": { "type": "string", "description": answer },
+        "answers": { "type": "array", "items": { "type": "string" }, "description": "multi only: the exact text of every right option. Three to six options, at least one right and at least one wrong. The app grades it: every right option and no wrong one is correct, a right one missed is partial, a wrong one chosen is wrong." }
+    });
+    if draw {
+        props["rubric"] = draw_rubric(
+            "draw only (required): the criteria the drawing is judged by, committed here before any drawing exists. Two to six, each one thing a look at a rough sketch can settle, with `essential: true` on what a right answer cannot lack. Never exact scale, neatness or small writing.",
+        );
+        props["figure"] = json!({ "type": "string", "description": "draw only (optional): the artifact id of a figure you made in this session. It lies under the learner's strokes. Leave it out for a drawing from scratch." });
+    }
+    let rest = json!({
         "check": { "type": "object", "description": "For an answer you computed: a short Python script (SymPy is loaded) that prints that answer on its last line, written as `answer` is written (same number, same unit). The app runs it before the learner sees the question and refuses the call when the printed value and `answer` disagree. Leave it out when nothing is computed.", "properties": {
             "language": { "type": "string", "enum": ["python"] },
             "code": { "type": "string" }
@@ -62,6 +103,9 @@ fn question_ask(roles: &[&str], teach: bool) -> ToolSpec {
             "target": { "type": "object", "description": "Grading target, committed here and never shown to the learner." }
         }, "required": ["artifactId", "task", "target"] }
     });
+    if let (Some(props), Value::Object(rest)) = (props.as_object_mut(), rest) {
+        props.extend(rest);
+    }
     if teach {
         props["nodeId"] =
             json!({ "type": "string", "description": "A node in the current section." });
@@ -72,10 +116,13 @@ fn question_ask(roles: &[&str], teach: bool) -> ToolSpec {
     // A teach-phase `predict` carries no level (§2), so the schema can't
     // require one there: the description says when it is required and
     // `gate_question` refuses a check without it.
+    // `answer` is not required by the schema either: a `multi` question
+    // commits `answers` instead, and the gate asks for the one the format
+    // needs.
     let required: &[&str] = if teach {
-        &["role", "nodeId", "format", "prompt", "answer"]
+        &["role", "nodeId", "format", "prompt"]
     } else {
-        &["role", "level", "format", "prompt", "answer"]
+        &["role", "level", "format", "prompt"]
     };
     tool(
         "question_ask",
@@ -123,16 +170,28 @@ pub(crate) fn video_watch(background: bool) -> ToolSpec {
     )
 }
 
-fn verdict_record() -> ToolSpec {
+/// `draw`: as for [`question_ask`]; adds `criteria`.
+fn verdict_record(draw: bool) -> ToolSpec {
+    let description = if draw {
+        "Record your verdict on a free-recall answer or a drawing, judged strictly against your committed answer or rubric. A drawing's verdict needs `criteria`, and the app refuses a verdict its marks don't give. The learner sees only the verdict (and, for a drawing, each mark with `seen`); say what they need in your message text."
+    } else {
+        "Record your verdict on a free-recall answer, judged strictly against your committed answer. The learner sees only the verdict; say what they need in your message text."
+    };
+    let mut props = json!({
+        "questionId": { "type": "string" },
+        "verdict": { "type": "string", "enum": ["correct", "partial", "wrong"] },
+        "note": { "type": "string", "description": "Your diagnosis for the record, never shown to the learner: what was present, what was missing, which wrong model shows. Read by the planner and your later turns." },
+        "misconception": { "type": "string", "description": "Only on a partial or wrong answer that shows a wrong model (not a slip or a gap): the misconception in one short line (≤ 200 characters), e.g. \"treats the loaded divider as unloaded\". Recorded on the node; the planner re-teaches nodes with an open misconception." }
+    });
+    if draw {
+        props["criteria"] = draw_criteria(
+            "Drawing questions only (required there): one entry per id of the question's committed rubric, no more and no fewer. Every essential criterion met is correct; none met or partly met is wrong; otherwise partial.",
+        );
+    }
     tool(
         "verdict_record",
-        "Record your verdict on a free-recall answer, judged strictly against your committed answer. The learner sees only the verdict; say what they need in your message text.",
-        json!({
-            "questionId": { "type": "string" },
-            "verdict": { "type": "string", "enum": ["correct", "partial", "wrong"] },
-            "note": { "type": "string", "description": "Your diagnosis for the record, never shown to the learner: what was present, what was missing, which wrong model shows. Read by the planner and your later turns." },
-            "misconception": { "type": "string", "description": "Only on a partial or wrong answer that shows a wrong model (not a slip or a gap): the misconception in one short line (≤ 200 characters), e.g. \"treats the loaded divider as unloaded\". Recorded on the node; the planner re-teaches nodes with an open misconception." }
-        }),
+        description,
+        props,
         &["questionId", "verdict", "note"],
     )
 }
@@ -355,8 +414,37 @@ fn preference_add() -> ToolSpec {
     )
 }
 
+/// What the tutor's tool list depends on beyond the phase.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TutorOptions {
+    /// A workspace folder is attached to the session (`workspace_write`).
+    pub workspace: bool,
+    /// The drawing format is offered (`Harness::draw_available`): `draw` in
+    /// `question_ask.format` with `rubric` and `figure`, and `criteria` on
+    /// `verdict_record`. Off, none of them is in the schemas.
+    pub draw: bool,
+    /// A drawing the learner sent still waits for its verdict. `criteria`
+    /// is then on `verdict_record` even with `draw` off: the pad can go
+    /// away after the drawing is sent (the window shrank, the session was
+    /// opened on a phone), and the verdict cannot be recorded without it.
+    pub drawing_owed: bool,
+}
+
+impl TutorOptions {
+    /// Everything on: the widest tool list a phase can have.
+    pub const ALL: Self = Self {
+        workspace: true,
+        draw: true,
+        drawing_owed: true,
+    };
+
+    fn criteria(self) -> bool {
+        self.draw || self.drawing_owed
+    }
+}
+
 /// The tutor's tools for a phase. Plugin tools are added by the caller.
-pub fn tutor_tools(phase: Phase, workspace: bool) -> Vec<ToolSpec> {
+pub fn tutor_tools(phase: Phase, options: TutorOptions) -> Vec<ToolSpec> {
     let mut t = vec![choice_ask(), research_request(), frontier_park()];
     t.extend(file_tools());
     t.extend(library_tools());
@@ -397,8 +485,8 @@ pub fn tutor_tools(phase: Phase, workspace: bool) -> Vec<ToolSpec> {
                 }),
                 &["goal", "purpose", "successLooksLike"],
             ));
-            t.push(question_ask(&["probe"], false));
-            t.push(verdict_record());
+            t.push(question_ask(&["probe"], false, options.draw));
+            t.push(verdict_record(options.criteria()));
             t.push(plugin_search());
             t.push(plugin_request());
             t.push(tool(
@@ -423,8 +511,8 @@ pub fn tutor_tools(phase: Phase, workspace: bool) -> Vec<ToolSpec> {
             ));
         }
         Phase::Teach => {
-            t.push(question_ask(&["predict", "check"], true));
-            t.push(verdict_record());
+            t.push(question_ask(&["predict", "check"], true, options.draw));
+            t.push(verdict_record(options.criteria()));
             t.push(tool(
                 "plan_change_request",
                 "Ask the planner to change the route, with evidence. Returns an acknowledgement; the planner's answer arrives as a message.",
@@ -449,7 +537,7 @@ pub fn tutor_tools(phase: Phase, workspace: bool) -> Vec<ToolSpec> {
                 &["sectionId", "evidence", "carryOver"],
             ));
             t.push(session_end());
-            if workspace {
+            if options.workspace {
                 t.push(workspace_write());
             }
         }
@@ -465,7 +553,7 @@ pub fn tutor_tools(phase: Phase, workspace: bool) -> Vec<ToolSpec> {
 static CORE_TUTOR_TOOLS: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(|| {
     [Phase::Measure, Phase::Teach, Phase::Close]
         .into_iter()
-        .flat_map(|phase| tutor_tools(phase, true))
+        .flat_map(|phase| tutor_tools(phase, TutorOptions::ALL))
         .chain([video_watch(true)])
         .map(|t| t.name)
         .collect()
@@ -478,11 +566,116 @@ pub(crate) fn is_core_tutor_tool(name: &str) -> bool {
     CORE_TUTOR_TOOLS.contains(name)
 }
 
+/// What the coach's tool list depends on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CoachOptions {
+    /// The drawing problem type is offered: a one-at-a-time session, and
+    /// `Harness::draw_available`. Adds `draw` to `problem_commit.type` and
+    /// `criteria` to `problem_conclude`. Off, neither is in the schemas.
+    pub draw: bool,
+    /// A card deck: `cards_commit` and `cards_grade` take the place of
+    /// `problem_commit` and `problem_conclude`.
+    pub cards: bool,
+    /// The open problem is a drawing problem. `criteria` is then on
+    /// `problem_conclude` even with `draw` off, as for the tutor
+    /// ([`TutorOptions::drawing_owed`]).
+    pub drawing_owed: bool,
+}
+
+impl CoachOptions {
+    /// A one-at-a-time session with the drawing type offered.
+    pub const DRAW: Self = Self {
+        draw: true,
+        cards: false,
+        drawing_owed: false,
+    };
+    /// A card deck.
+    pub const CARDS: Self = Self {
+        draw: false,
+        cards: true,
+        drawing_owed: false,
+    };
+}
+
 /// The coach's tools (`prompts/coach/base.md`; `problem_commit`'s fields are
-/// the ones that prompt lists, with `problemId` for a set). Plugin tools
-/// scoped `practice` are added by the caller.
-pub fn coach_tools() -> Vec<ToolSpec> {
-    let mut t = vec![
+/// the ones that prompt lists, with `problemId` for a set). In a card deck
+/// the two card tools replace the two problem tools. Plugin tools scoped
+/// `practice` are added by the caller.
+pub fn coach_tools(options: CoachOptions) -> Vec<ToolSpec> {
+    let mut t = if options.cards {
+        card_tools()
+    } else {
+        problem_tools(options.draw, options.draw || options.drawing_owed)
+    };
+    t.push(research_request());
+    t.extend(file_tools());
+    t.extend(library_tools());
+    t.extend(graph_read_tools());
+    t
+}
+
+/// `cards_commit` and `cards_grade` (`practice::cards`).
+fn card_tools() -> Vec<ToolSpec> {
+    vec![
+        tool(
+            "cards_commit",
+            "Commit the whole deck in one call: one card for each idea of the app's request. The app checks every card and refuses the whole call, with every reason, when one fails; nothing is shown until all pass. The learner then answers the cards one at a time and sees each `back` only once their answer is locked.",
+            json!({
+                "cards": { "type": "array", "items": { "type": "object", "properties": {
+                    "problemId": { "type": "string", "description": "The `problemId` of the idea's entry in the app's request." },
+                    "front": { "type": "string", "description": "What the learner reads (at most 300 characters): it asks for one thing from memory, a definition, a formula, a name, a value, what a rule says. It never contains the back's words." },
+                    "back": { "type": "string", "description": "The shortest complete answer, a line at most (200 characters). A typed answer that matches it is marked correct by the app." },
+                    "accept": { "type": "array", "items": { "type": "string" }, "description": "Up to six other wordings or notations that are just as right; a match with one is correct too." }
+                }, "required": ["problemId", "front", "back"] } }
+            }),
+            &["cards"],
+        ),
+        tool(
+            "cards_grade",
+            "Grade the answers the app could not match, all in one call, each judged strictly against your committed back: the same fact in other words is correct, a different or incomplete fact is wrong or partial. Refused while the learner is still answering. A card you leave out stays open.",
+            json!({
+                "grades": { "type": "array", "items": { "type": "object", "properties": {
+                    "problemId": { "type": "string" },
+                    "verdict": { "type": "string", "enum": ["correct", "partial", "wrong"] },
+                    "missClass": { "type": "string", "enum": ["cue", "discrimination", "execution", "careless", "structural"], "description": "Required for partial and wrong." },
+                    "misconception": { "type": "string", "description": "Required with a structural miss: a short note (at most 200 characters) of what the learner believes wrongly." },
+                    "note": { "type": "string", "description": "Your private diagnosis, kept in the session." }
+                }, "required": ["problemId", "verdict"] } }
+            }),
+            &["grades"],
+        ),
+    ]
+}
+
+/// `problem_commit` and `problem_conclude`. `draw`: the drawing type is
+/// offered ([`CoachOptions::draw`]). `criteria`: `problem_conclude` takes
+/// the marks on a drawing's rubric.
+fn problem_tools(draw: bool, criteria: bool) -> Vec<ToolSpec> {
+    let kind = if draw {
+        json!({ "type": "string", "enum": ["standard", "critique", "design", "draw"], "description": "draw: the answer is a picture the learner draws on their scratch pad. It needs a `rubric` of two to six criteria a look at a rough sketch can settle (at least one essential) and, as `finalAnswer`, what a correct drawing shows in words; it takes no `check` and no `marks`." })
+    } else {
+        json!({ "type": "string", "enum": ["standard", "critique", "design"] })
+    };
+    let rubric = if draw {
+        "Required for design problems, for open answers with no single final value, and for draw problems (committed before any drawing exists)."
+    } else {
+        "Required for design problems and for open answers with no single final value."
+    };
+    let mut conclude = json!({
+        "problemId": { "type": "string", "description": "A set review only." },
+        "verdict": { "type": "string", "enum": ["correct", "partial", "wrong", "dontknow", "dismissed"] },
+        "hintRung": { "type": ["integer", "null"], "minimum": 0, "maximum": 5, "description": "The highest hint rung (R0–R5) you gave on this problem; null when you gave none." },
+        "missClass": { "type": "string", "enum": ["cue", "discrimination", "execution", "careless", "structural"], "description": "Required for every miss (wrong, partial, dontknow)." },
+        "misconception": { "type": "string", "description": "Required with a structural miss: a short note (at most 200 characters) of what the learner believes wrongly." },
+        "note": { "type": "string", "description": "Your private diagnosis, kept in the session." },
+        "marksAwarded": { "type": "integer", "minimum": 0, "description": "Exam paper only: the marks the answer earns under the mark scheme, at most the problem's `marks`. A correct answer earns all of them." }
+    });
+    if criteria {
+        conclude["criteria"] = draw_criteria(
+            "Draw problems only (required there for correct, partial and wrong): one entry per id of the problem's committed rubric, no more and no fewer. Every essential criterion met is correct; none met or partly met is wrong; otherwise partial. The app refuses a verdict the marks don't give, and any of these verdicts before the learner has sent a drawing.",
+        );
+    }
+    vec![
         tool(
             "problem_commit",
             "Commit the problem you wrote. The app checks it (a separate checker reads only the statement; your check script runs); only then does the learner see the statement. A refusal comes back here, privately: revise the problem or write a new one. In a set, give the `problemId` of the plan you are fulfilling.",
@@ -495,7 +688,7 @@ pub fn coach_tools() -> Vec<ToolSpec> {
                 "level": { "type": "string", "enum": ["explain", "use", "analyze", "design"] },
                 "cueDistance": { "type": "integer", "minimum": 0, "maximum": 3 },
                 "isDistractor": { "type": "boolean" },
-                "type": { "type": "string", "enum": ["standard", "critique", "design"] },
+                "type": kind,
                 "solution": { "type": "array", "items": { "type": "object", "properties": {
                     "move": { "type": "string" },
                     "usesNode": { "type": "string" },
@@ -503,7 +696,7 @@ pub fn coach_tools() -> Vec<ToolSpec> {
                 }, "required": ["move", "decisionPoint"] } },
                 "finalAnswer": { "type": "string" },
                 "acceptableVariants": strings(),
-                "rubric": { "type": "array", "description": "Required for design problems and for open answers with no single final value.", "items": { "type": "object", "properties": {
+                "rubric": { "type": "array", "description": rubric, "items": { "type": "object", "properties": {
                     "id": { "type": "string" },
                     "criterion": { "type": "string" },
                     "essential": { "type": "boolean" }
@@ -530,23 +723,10 @@ pub fn coach_tools() -> Vec<ToolSpec> {
         tool(
             "problem_conclude",
             "End the current problem. Refused before the learner has tried (unless they dismissed it), and when `hintRung` doesn't report the hints they asked for. The app then reveals your committed solution to the learner. In a set review, give the `problemId`.",
-            json!({
-                "problemId": { "type": "string", "description": "A set review only." },
-                "verdict": { "type": "string", "enum": ["correct", "partial", "wrong", "dontknow", "dismissed"] },
-                "hintRung": { "type": ["integer", "null"], "minimum": 0, "maximum": 5, "description": "The highest hint rung (R0–R5) you gave on this problem; null when you gave none." },
-                "missClass": { "type": "string", "enum": ["cue", "discrimination", "execution", "careless", "structural"], "description": "Required for every miss (wrong, partial, dontknow)." },
-                "misconception": { "type": "string", "description": "Required with a structural miss: a short note (at most 200 characters) of what the learner believes wrongly." },
-                "note": { "type": "string", "description": "Your private diagnosis, kept in the session." },
-                "marksAwarded": { "type": "integer", "minimum": 0, "description": "Exam paper only: the marks the answer earns under the mark scheme, at most the problem's `marks`. A correct answer earns all of them." }
-            }),
+            conclude,
             &["verdict", "hintRung", "note"],
         ),
-        research_request(),
-    ];
-    t.extend(file_tools());
-    t.extend(library_tools());
-    t.extend(graph_read_tools());
-    t
+    ]
 }
 
 /// The problem checker's turn-1 tool.
@@ -1719,7 +1899,7 @@ mod tests {
 
     #[test]
     fn goal_and_question_schemas_carry_the_learning_system_fields() {
-        let measure = tutor_tools(Phase::Measure, false);
+        let measure = tutor_tools(Phase::Measure, TutorOptions::default());
         let goal = measure.iter().find(|t| t.name == "goal_set").unwrap();
         assert_eq!(
             goal.input_schema["properties"]["purpose"]["enum"],
@@ -1756,7 +1936,7 @@ mod tests {
         // Teach: the schema offers the level and says when it is required;
         // a predict question has none, so it is not in `required` (the gate
         // refuses a check without one).
-        let teach = tutor_tools(Phase::Teach, false);
+        let teach = tutor_tools(Phase::Teach, TutorOptions::default());
         let q = teach.iter().find(|t| t.name == "question_ask").unwrap();
         assert_eq!(
             q.input_schema["properties"]["level"]["enum"],
@@ -1796,13 +1976,129 @@ mod tests {
         // comes before the key. `json!` keeps insertion order only because
         // serde_json has `preserve_order`; with sorted keys the wire read
         // `answer` first.
-        for teach in [true, false] {
-            let tool = question_ask(&["predict", "check"], teach);
+        // `answer` and `answers` are the key, so both come after the
+        // options and before the explanation; a drawing's rubric too.
+        for (teach, draw) in [(true, false), (false, false), (true, true)] {
+            let tool = question_ask(&["predict", "check"], teach, draw);
             let wire = serde_json::to_string(&tool.input_schema).unwrap();
             let at = |key: &str| wire.find(&format!("\"{key}\":")).unwrap();
-            assert!(at("prompt") < at("options"), "teach={teach}");
-            assert!(at("options") < at("answer"), "teach={teach}");
-            assert!(at("answer") < at("explanation"), "teach={teach}");
+            let why = format!("teach={teach} draw={draw}");
+            assert!(at("prompt") < at("options"), "{why}");
+            assert!(at("options") < at("answer"), "{why}");
+            assert!(at("answer") < at("answers"), "{why}");
+            assert!(at("answers") < at("explanation"), "{why}");
+            if draw {
+                assert!(at("answers") < at("rubric"), "{why}");
+                assert!(at("rubric") < at("explanation"), "{why}");
+            }
+        }
+    }
+
+    fn spec<'a>(tools: &'a [ToolSpec], name: &str) -> &'a Value {
+        let tool = tools.iter().find(|t| t.name == name);
+        &tool.unwrap_or_else(|| panic!("no {name}")).input_schema
+    }
+
+    /// The whole wire form (name, description, schema) of the named tools.
+    fn wire(tools: &[ToolSpec], names: &[&str]) -> String {
+        tools
+            .iter()
+            .filter(|t| names.contains(&t.name.as_str()))
+            .map(|t| serde_json::to_string(t).unwrap())
+            .collect()
+    }
+
+    /// A screen without a pad, or a model that cannot see, must never be
+    /// asked for a drawing: with the option off nothing in the schemas names
+    /// the format or its fields.
+    #[test]
+    fn the_drawing_format_is_in_the_tutor_schemas_only_when_offered() {
+        for phase in [Phase::Measure, Phase::Teach] {
+            let off = tutor_tools(phase, TutorOptions::default());
+            let ask = spec(&off, "question_ask");
+            assert_eq!(
+                ask["properties"]["format"]["enum"],
+                json!(["free", "choice", "multi"]),
+                "{phase:?}"
+            );
+            assert!(ask["properties"].get("answers").is_some(), "{phase:?}");
+            let required = ask["required"].as_array().unwrap();
+            assert!(!required.contains(&json!("answer")), "{phase:?}");
+            let wire = wire(&off, &["question_ask", "verdict_record"]);
+            for absent in ["draw", "rubric", "figure", "criteria"] {
+                assert!(!wire.contains(absent), "{absent} in {phase:?}");
+            }
+
+            let on = tutor_tools(phase, TutorOptions::ALL);
+            let ask = spec(&on, "question_ask");
+            assert_eq!(
+                ask["properties"]["format"]["enum"],
+                json!(["free", "choice", "multi", "draw"]),
+                "{phase:?}"
+            );
+            for field in ["rubric", "figure"] {
+                assert!(ask["properties"].get(field).is_some(), "{field}");
+            }
+            let verdict = spec(&on, "verdict_record");
+            assert!(verdict["properties"].get("criteria").is_some());
+        }
+    }
+
+    #[test]
+    fn the_coach_gets_the_drawing_type_only_when_offered_and_never_in_a_deck() {
+        let off = coach_tools(CoachOptions::default());
+        let commit = spec(&off, "problem_commit");
+        assert_eq!(
+            commit["properties"]["type"]["enum"],
+            json!(["standard", "critique", "design"])
+        );
+        let wire = wire(&off, &["problem_commit", "problem_conclude"]);
+        for absent in ["draw", "criteria"] {
+            assert!(!wire.contains(absent), "{absent} without the option");
+        }
+
+        let on = coach_tools(CoachOptions::DRAW);
+        let commit = spec(&on, "problem_commit");
+        assert_eq!(
+            commit["properties"]["type"]["enum"],
+            json!(["standard", "critique", "design", "draw"])
+        );
+        let conclude = spec(&on, "problem_conclude");
+        assert!(conclude["properties"].get("criteria").is_some());
+    }
+
+    /// The two agents never share a format's tools: cards are the coach's,
+    /// graded questions the tutor's, and a deck has no problem tools.
+    #[test]
+    fn card_tools_belong_to_a_deck_and_question_tools_to_the_tutor() {
+        let names =
+            |tools: Vec<ToolSpec>| -> Vec<String> { tools.into_iter().map(|t| t.name).collect() };
+        let has = |list: &[String], name: &str| list.iter().any(|n| n == name);
+        for phase in [
+            Phase::Measure,
+            Phase::Plan,
+            Phase::AwaitApproval,
+            Phase::Teach,
+            Phase::Close,
+        ] {
+            let tutor = names(tutor_tools(phase, TutorOptions::ALL));
+            for card in ["cards_commit", "cards_grade"] {
+                assert!(!has(&tutor, card), "{card} in {phase:?}");
+            }
+        }
+        let deck = names(coach_tools(CoachOptions::CARDS));
+        let stream = names(coach_tools(CoachOptions::DRAW));
+        for card in ["cards_commit", "cards_grade"] {
+            assert!(has(&deck, card), "a deck lacks {card}");
+            assert!(!has(&stream, card), "{card} outside a deck");
+        }
+        for problem in ["problem_commit", "problem_conclude"] {
+            assert!(!has(&deck, problem), "{problem} in a deck");
+            assert!(has(&stream, problem), "a stream lacks {problem}");
+        }
+        for list in [&deck, &stream] {
+            assert!(!has(list, "question_ask"), "the coach asks no question");
+            assert!(has(list, "graph_search"), "the read tools stay");
         }
     }
 
@@ -2067,7 +2363,7 @@ mod tests {
             Phase::Teach,
             Phase::Close,
         ] {
-            let names: Vec<String> = tutor_tools(phase, false)
+            let names: Vec<String> = tutor_tools(phase, TutorOptions::default())
                 .into_iter()
                 .map(|t| t.name)
                 .collect();
@@ -2081,7 +2377,7 @@ mod tests {
                 );
             }
         }
-        let measure = tutor_tools(Phase::Measure, false);
+        let measure = tutor_tools(Phase::Measure, TutorOptions::default());
         let q = measure.iter().find(|t| t.name == "question_ask").unwrap();
         assert_eq!(
             q.input_schema["properties"]["role"]["enum"],
@@ -2100,7 +2396,7 @@ mod tests {
             Phase::Teach,
             Phase::Close,
         ] {
-            let tutor = names(tutor_tools(phase, true));
+            let tutor = names(tutor_tools(phase, TutorOptions::ALL));
             let reads = matches!(phase, Phase::Measure | Phase::Teach);
             for t in ["graph_search", "graph_read"] {
                 assert_eq!(tutor.iter().any(|n| n == t), reads, "{t} in {phase:?}");

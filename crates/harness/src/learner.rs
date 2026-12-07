@@ -48,6 +48,19 @@
 //! the moment the answer is sent, reading included. The limits are a
 //! heuristic: FSRS's "Easy" was fitted on flashcards.
 //!
+//! A card (`cards`) carries no confidence, no hint and no duration, so its
+//! rating is Good (correct), Hard (partial) or Again, never Easy. A card
+//! outcome steps FSRS and shows its layer (`recall`) like any other, and
+//! never sets [`NodeState::practised`]: recalling what an idea states is not
+//! the idea coming to mind in a problem (§4.13).
+//!
+//! # Graders
+//!
+//! `grader` says what the verdict rests on (§4.12). `vision` is a committed
+//! rubric applied to a drawing by a model that sees images; such an outcome
+//! also carries `score` (0–100, the share of criteria met). Nothing here
+//! weighs graders differently yet: the field exists so a later model can.
+//!
 //! # Readers
 //!
 //! - the `## Learner state` block and `graph_search` / `graph_read`
@@ -62,11 +75,13 @@
 //!
 //! # Writers
 //!
-//! Teaching sessions write outcomes today ([`question_outcome`]): a graded
+//! Teaching sessions write outcomes through [`question_outcome`]: a graded
 //! `check` question on a plan node that maps to a graph node, and a graded
-//! `probe` question tagged with a graph node, both as format `check`. The
-//! practice coach (a later wave) writes `stream`, `set` and `exam` outcomes
-//! through [`append_outcome`].
+//! `probe` question tagged with a graph node, both as format `check`
+//! (`choice` and `multi` questions as layer `discrimination`, a `draw`
+//! question with grader `vision` and a score). The practice coach writes
+//! `stream`, `set`, `exam` and `cards` outcomes through [`append_outcome`]
+//! (`practice::coach::outcome_for`).
 //!
 //! # Stable API (other slices build on it)
 //!
@@ -124,6 +139,8 @@ pub enum Format {
     Exam,
     Check,
     Predict,
+    /// A card of a practice deck: a cue and a short typed answer.
+    Cards,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +177,8 @@ pub enum Grader {
     Committed,
     Rubric,
     Free,
+    /// A committed rubric applied to a drawing by a model that sees images.
+    Vision,
 }
 
 /// One graded answer: a line of `practice/outcomes.jsonl` (architecture §5).
@@ -197,6 +216,10 @@ pub struct Outcome {
     /// `design`); absent on answers recorded before levels existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<Level>,
+    /// 0–100: the share of a drawing's rubric criteria met (`grader:
+    /// vision`). Absent on every other outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u8>,
 }
 
 impl Outcome {
@@ -223,6 +246,9 @@ impl Outcome {
             }
             (_, Some(c)) if c > 100 => return Some("`confidence` is 0–100".into()),
             _ => {}
+        }
+        if self.score.is_some_and(|s| s > 100) {
+            return Some("`score` is 0–100".into());
         }
         if let Some(m) = &self.misconception {
             if m.trim().is_empty() || m.chars().count() > MAX_MISCONCEPTION_CHARS {
@@ -320,7 +346,9 @@ fn parse_at(at: &str) -> Option<DateTime<Utc>> {
 /// The longest answer time that still counts as fast (Easy), per format.
 pub fn fast_limit(format: Format) -> u32 {
     match format {
-        Format::Check | Format::Predict => 45,
+        // A card is listed for completeness: it has no confidence and no
+        // duration, so it never rates Easy.
+        Format::Check | Format::Predict | Format::Cards => 45,
         Format::Stream | Format::Set | Format::Exam => 90,
     }
 }
@@ -417,8 +445,9 @@ pub struct NodeState {
     /// carried a level.
     pub level_reached: Option<Level>,
     /// A practice problem (`stream`, `set` or `exam`) has stepped this node.
-    /// A teaching check is answered seconds after the explanation, so until
-    /// this is true the node has never been retrieved after a gap.
+    /// A teaching check is answered seconds after the explanation, and a
+    /// card asks only for what the idea states, so until this is true the
+    /// node has never had to come to mind in a problem after a gap.
     pub practised: bool,
 }
 
@@ -844,21 +873,52 @@ fn question_target(args: &Value, plan: Option<&Plan>, map: &KnowledgeMap) -> Opt
     }
 }
 
+/// How a teaching question was graded: what [`question_outcome`] cannot
+/// read from the question's own ops.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Grade<'a> {
+    pub verdict: Verdict,
+    pub misconception: Option<&'a str>,
+    /// What the verdict rests on: the committed answer, or for a drawing
+    /// the committed rubric read off the picture (`vision`).
+    pub grader: Grader,
+    /// A drawing's score (`drawing::score_of`); `None` otherwise.
+    pub score: Option<u8>,
+}
+
+impl Grade<'_> {
+    /// A verdict against the committed answer, with nothing else to record.
+    pub(crate) fn committed(verdict: Verdict) -> Self {
+        Self {
+            verdict,
+            misconception: None,
+            grader: Grader::Committed,
+            score: None,
+        }
+    }
+}
+
 /// The outcome a graded teaching question gives, or `None` when it measures
 /// no graph node (a `predict`, or a node the graph doesn't hold yet).
 ///
 /// `question_id` is the `question_ask` call; its call and result ops give the
 /// question, the time shown, the time answered and the confidence.
-/// Multiple-choice questions train `discrimination` (§4.12); free recall
-/// trains `recall`. A misconception note makes the miss `structural`.
+/// Multiple-choice questions (`choice`, `multi`) train `discrimination`
+/// (§4.12); free recall and a drawing train `recall`. A misconception note
+/// makes the miss `structural`.
 pub(crate) fn question_outcome(
     session_id: &str,
     ops: &[Op],
     question_id: &str,
-    verdict: Verdict,
-    misconception: Option<&str>,
+    grade: Grade<'_>,
     map: &KnowledgeMap,
 ) -> Option<Outcome> {
+    let Grade {
+        verdict,
+        misconception,
+        grader,
+        score,
+    } = grade;
     let mut asked: Option<(&Value, &str)> = None;
     let mut answered: Option<(&str, &str)> = None;
     for op in ops {
@@ -886,10 +946,9 @@ pub(crate) fn question_outcome(
         (Some(a), Some(b)) => (b - a).num_seconds().clamp(0, i64::from(u32::MAX)) as u32,
         _ => 0,
     };
-    let layer = if args.get("format").and_then(Value::as_str) == Some("choice") {
-        Layer::Discrimination
-    } else {
-        Layer::Recall
+    let layer = match args.get("format").and_then(Value::as_str) {
+        Some("choice" | "multi") => Layer::Discrimination,
+        _ => Layer::Recall,
     };
     let misconception = misconception
         .map(str::trim)
@@ -910,12 +969,13 @@ pub(crate) fn question_outcome(
         hint_rung: None,
         miss_class: misconception.as_ref().map(|_| MissClass::Structural),
         misconception,
-        grader: Grader::Committed,
+        grader,
         duration_sec: duration,
         level: args
             .get("level")
             .and_then(Value::as_str)
             .and_then(Level::parse),
+        score,
     })
 }
 
@@ -952,6 +1012,7 @@ mod tests {
             grader: Grader::Committed,
             duration_sec: 120,
             level: None,
+            score: None,
         }
     }
 
@@ -1290,6 +1351,47 @@ mod tests {
         );
     }
 
+    /// A card deck must not take an idea off the "never practised" list: a
+    /// learner who only recalled the statement would never be given the
+    /// problem that makes the idea come to mind.
+    #[test]
+    fn a_card_steps_memory_and_shows_recall_but_is_not_practice() {
+        let map = graph();
+        let mut check = check_at("c", "2026-11-03T10:00:00Z", "leaf");
+        check.verdict = Verdict::Wrong;
+        let mut card = check_at("k", "2026-11-20T10:00:00Z", "leaf");
+        card.format = Format::Cards;
+        card.confidence = None;
+        card.duration_sec = 0;
+        card.cue_distance = Some(0);
+        assert_eq!(rating(&card), Rating::Good, "a card never rates Easy");
+        let mut half = card.clone();
+        half.verdict = Verdict::Partial;
+        assert_eq!(rating(&half), Rating::Hard);
+
+        // Before the deck the idea is due; the card's recall makes it not
+        // due, shows recall, and leaves it unpractised.
+        let before = model(std::slice::from_ref(&check));
+        assert_eq!(
+            listed(&before, &map, "2026-11-20T09:00:00Z", 0),
+            [("leaf".to_owned(), ReviewReason::Due)]
+        );
+        let m = model(&[check, card]);
+        let n = m.node("leaf").unwrap();
+        assert_eq!(n.reviews, 2, "the card stepped FSRS");
+        assert!(n.layers.recall && !n.layers.discrimination && !n.layers.composition);
+        assert!(!n.practised, "a card is not a practice problem");
+        assert!(
+            listed(&m, &map, "2026-11-20T11:00:00Z", 0).is_empty(),
+            "no longer due on the day of the deck"
+        );
+        assert_eq!(
+            listed(&m, &map, "2026-11-21T10:00:00Z", 0),
+            [("leaf".to_owned(), ReviewReason::Unpractised)],
+            "still owed its first problem"
+        );
+    }
+
     #[test]
     fn due_ideas_come_first_and_a_due_idea_is_due_even_if_never_practised() {
         let map = graph();
@@ -1437,6 +1539,46 @@ mod tests {
             assert!(err.contains(why), "{err}");
         }
         assert!(!path(&repo).exists(), "nothing was written");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Logs written before card decks and drawing questions hold no `score`;
+    /// they must keep loading, and the new values must read back.
+    #[test]
+    fn older_outcome_lines_load_and_the_new_fields_round_trip() {
+        let old = r#"{"opId":"o1","at":"2026-11-14T10:00:00Z","sessionId":"s","problemId":"p","targets":["n"],"hosts":[],"layer":"recall","format":"stream","cueDistance":2,"verdict":"correct","confidence":70,"hintRung":null,"grader":"committed","durationSec":40}"#;
+        let o: Outcome = serde_json::from_str(old).unwrap();
+        assert_eq!(o.score, None);
+        assert!(o.problem().is_none());
+        assert!(
+            !serde_json::to_string(&o).unwrap().contains("score"),
+            "an outcome without a score writes none"
+        );
+
+        let repo = temp_repo("formats");
+        let mut drawn = outcome("d", 1, &["n"], Verdict::Partial);
+        drawn.grader = Grader::Vision;
+        drawn.score = Some(75);
+        let mut card = outcome("k", 2, &["n"], Verdict::Correct);
+        card.format = Format::Cards;
+        card.confidence = None;
+        append_outcome(&repo, &drawn).unwrap();
+        append_outcome(&repo, &card).unwrap();
+        let text = std::fs::read_to_string(path(&repo)).unwrap();
+        let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(first["grader"], "vision");
+        assert_eq!(first["score"], 75);
+        let (log, skipped) = read_outcomes(&repo).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(log[0].score, Some(75));
+        assert_eq!(log[1].format, Format::Cards);
+
+        let over = Outcome {
+            score: Some(101),
+            ..drawn
+        };
+        let err = append_outcome(&repo, &over).unwrap_err().to_string();
+        assert!(err.contains("`score` is 0–100"), "{err}");
         let _ = std::fs::remove_dir_all(&repo);
     }
 

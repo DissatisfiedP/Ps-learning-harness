@@ -12,6 +12,8 @@ use super::{Checks, Conclusion, PracticeEvent, Problem, ProblemPlan, SetAnswer};
 pub struct Attempt {
     pub text: String,
     pub confidence: Option<u8>,
+    /// The submission carried at least one picture.
+    pub drawn: bool,
     pub at: String,
 }
 
@@ -81,6 +83,24 @@ impl ProblemRecord {
     /// The confidence on the latest submission that carried one.
     pub fn confidence(&self) -> Option<u8> {
         self.attempts.iter().rev().find_map(|a| a.confidence)
+    }
+
+    /// A submission to this problem carried a picture: what a drawing
+    /// problem is judged on.
+    pub fn drawn(&self) -> bool {
+        self.attempts.iter().any(|a| a.drawn)
+    }
+
+    /// The committed problem is a card of a deck.
+    pub fn is_card(&self) -> bool {
+        self.problem()
+            .is_some_and(|p| p.kind == super::ProblemType::Card)
+    }
+
+    /// The committed problem is answered by a drawing.
+    pub fn is_draw(&self) -> bool {
+        self.problem()
+            .is_some_and(|p| p.kind == super::ProblemType::Draw)
     }
 
     /// The problem ended without full credit: a miss, or a success that cost
@@ -212,11 +232,13 @@ impl PracticeState {
                     problem_id,
                     text,
                     confidence,
+                    drawn,
                 } => {
                     if let Some(r) = s.problem_mut(problem_id) {
                         r.attempts.push(Attempt {
                             text: text.clone(),
                             confidence: *confidence,
+                            drawn: *drawn,
                             at: p.at.clone(),
                         });
                     }
@@ -285,6 +307,39 @@ impl PracticeState {
         matches!(self.format, Some(Format::Set | Format::Exam))
     }
 
+    /// A card deck: every card is posed in one coach turn, answered one at
+    /// a time with no model call, and the unmatched answers are judged in
+    /// one turn at the end.
+    pub fn is_cards(&self) -> bool {
+        self.format == Some(Format::Cards)
+    }
+
+    /// The cards of a deck the learner has not answered yet, in order.
+    pub fn cards_unanswered(&self) -> Vec<&ProblemRecord> {
+        self.problems
+            .iter()
+            .filter(|p| p.status() == Status::Open && p.attempts.is_empty())
+            .collect()
+    }
+
+    /// The cards answered and not concluded: code could not match the
+    /// answer, so the coach judges it.
+    pub fn cards_unjudged(&self) -> Vec<&ProblemRecord> {
+        self.problems
+            .iter()
+            .filter(|p| p.status() == Status::Open && !p.attempts.is_empty())
+            .collect()
+    }
+
+    /// Every card of the deck is answered and some still wait for the
+    /// coach's judgement: the coach owes the grading turn.
+    pub fn cards_checking(&self) -> bool {
+        self.is_cards()
+            && self.writing().is_empty()
+            && self.cards_unanswered().is_empty()
+            && !self.cards_unjudged().is_empty()
+    }
+
     pub fn problem(&self, id: &str) -> Option<&ProblemRecord> {
         self.problems.iter().find(|p| p.id == id)
     }
@@ -327,6 +382,11 @@ impl PracticeState {
     /// retest was planned (even if that retest was missed too) is done: a
     /// problem is retested once.
     pub fn retests_due(&self) -> Vec<&ProblemRecord> {
+        // A missed card is not asked again in its deck: it is rated Again,
+        // so its idea is due at once (architecture §4.13).
+        if self.is_cards() {
+            return Vec::new();
+        }
         self.problems
             .iter()
             .filter(|p| p.plan.retest_of.is_none() && p.needs_retest())
@@ -397,6 +457,8 @@ mod tests {
             confidence: None,
             by: "coach".into(),
             marks_awarded: None,
+            criteria: Vec::new(),
+            score: None,
         }
     }
 
@@ -501,5 +563,68 @@ mod tests {
                 .verdict,
             Verdict::Correct
         );
+    }
+
+    fn posed(id: &str) -> Vec<Op> {
+        vec![
+            op(PracticeEvent::Next {
+                problem_id: id.into(),
+                index: 0,
+                plan: plan("t"),
+            }),
+            op(PracticeEvent::Pose {
+                problem_id: id.into(),
+            }),
+        ]
+    }
+
+    fn answered(id: &str) -> Op {
+        op(PracticeEvent::Attempt {
+            problem_id: id.into(),
+            text: "x".into(),
+            confidence: None,
+            drawn: false,
+        })
+    }
+
+    /// A deck moves from "cards left to answer" to "the coach owes the
+    /// grading" to "done" by what was answered and concluded, and a missed
+    /// card is never queued for a retest.
+    #[test]
+    fn a_deck_tracks_unanswered_and_unjudged_cards_and_has_no_retests() {
+        let mut ops = vec![op(PracticeEvent::Start {
+            format: Format::Cards,
+            picked: vec![],
+            size: Some(5),
+            exam: None,
+        })];
+        ops.extend(posed("a"));
+        ops.extend(posed("b"));
+        let s = PracticeState::replay(&ops);
+        assert!(s.is_cards() && !s.is_set());
+        assert_eq!(s.cards_unanswered().len(), 2);
+        assert!(!s.cards_checking());
+
+        ops.push(answered("a"));
+        let s = PracticeState::replay(&ops);
+        assert_eq!(s.cards_unanswered()[0].id, "b");
+        assert_eq!(s.cards_unjudged()[0].id, "a");
+        assert!(!s.cards_checking(), "a card is still to answer");
+
+        ops.push(answered("b"));
+        ops.push(op(PracticeEvent::Conclude {
+            problem_id: "b".into(),
+            conclusion: conclusion(Verdict::Wrong, None),
+        }));
+        let s = PracticeState::replay(&ops);
+        assert!(s.cards_checking(), "`a` waits for the coach");
+        assert!(s.retests_due().is_empty(), "no retest of a card");
+        assert_eq!(s.retests_left(), 0);
+
+        ops.push(op(PracticeEvent::Conclude {
+            problem_id: "a".into(),
+            conclusion: conclusion(Verdict::Correct, None),
+        }));
+        assert!(!PracticeState::replay(&ops).cards_checking());
     }
 }

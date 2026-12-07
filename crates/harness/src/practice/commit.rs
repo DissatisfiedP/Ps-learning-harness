@@ -25,6 +25,10 @@ pub struct Expect<'a> {
     pub held: &'a HashSet<String>,
     /// For a retest: the surface of the problem it retests.
     pub original_surface: Option<&'a str>,
+    /// The drawing type is offered (`tools::CoachOptions::draw`): a
+    /// one-at-a-time session on a screen with a scratch pad and a model
+    /// that can see. Elsewhere `type: "draw"` is an unknown type.
+    pub draw: bool,
 }
 
 fn live(map: &KnowledgeMap, id: &str) -> Option<String> {
@@ -92,8 +96,16 @@ pub fn validate(args: &Value, expect: &Expect) -> Result<Problem, Vec<String>> {
             Some("standard") => ProblemType::Standard,
             Some("critique") => ProblemType::Critique,
             Some("design") => ProblemType::Design,
+            Some("draw") if expect.draw => ProblemType::Draw,
+            // `card` is never a `problem_commit` type: a deck's cards come
+            // through `cards_commit`.
             _ => {
-                problems.push("`type` is standard, critique or design".into());
+                let known = if expect.draw {
+                    "`type` is standard, critique, design or draw"
+                } else {
+                    "`type` is standard, critique or design"
+                };
+                problems.push(known.into());
                 ProblemType::Standard
             }
         },
@@ -205,14 +217,21 @@ pub fn validate(args: &Value, expect: &Expect) -> Result<Problem, Vec<String>> {
             Vec::new()
         }
     };
-    let rubric = rubric(args, &mut problems);
+    // A drawing's rubric is what the picture is judged by, so it has the
+    // drawing rules (two to six criteria, one essential), not the open
+    // answer's.
+    let rubric = if kind == ProblemType::Draw {
+        draw_rubric(args, &final_answer, &mut problems)
+    } else {
+        rubric(args, &mut problems)
+    };
     if kind == ProblemType::Design && !rubric.iter().any(|c| c.essential) {
         problems.push(
             "a design problem needs a `rubric` with at least one essential criterion (the constraints)"
                 .into(),
         );
     }
-    if final_answer.is_empty() && rubric.is_empty() {
+    if kind != ProblemType::Draw && final_answer.is_empty() && rubric.is_empty() {
         problems.push(
             "`finalAnswer` is required; an open answer with no single value needs a `rubric` instead"
                 .into(),
@@ -352,6 +371,31 @@ fn text_of(v: &Value, key: &str) -> Option<String> {
     text(v, key)
 }
 
+/// A drawing problem's rubric and key (`crate::drawing`): the criteria the
+/// picture is judged by, committed now; what a correct drawing shows, in
+/// words; and no script or marks, which judge a value.
+fn draw_rubric(args: &Value, final_answer: &str, problems: &mut Vec<String>) -> Vec<Criterion> {
+    if final_answer.is_empty() {
+        problems.push(
+            "a draw problem needs `finalAnswer`: what a correct drawing shows, in words".into(),
+        );
+    }
+    for key in ["check", "marks"] {
+        if args.get(key).is_some_and(|v| !v.is_null()) {
+            problems.push(format!(
+                "a draw problem takes no `{key}`: it is judged by its `rubric`"
+            ));
+        }
+    }
+    match crate::drawing::rubric_from(args) {
+        Ok(rubric) => rubric,
+        Err(why) => {
+            problems.push(why);
+            Vec::new()
+        }
+    }
+}
+
 fn rubric(args: &Value, problems: &mut Vec<String>) -> Vec<Criterion> {
     let Some(items) = args.get("rubric") else {
         return Vec::new();
@@ -482,6 +526,7 @@ mod tests {
                 map: &map,
                 held: &held,
                 original_surface: None,
+                draw: false,
             },
         )
     }
@@ -514,6 +559,7 @@ mod tests {
                     map: &map,
                     held: &held,
                     original_surface: None,
+                    draw: false,
                 },
             )
         };
@@ -709,6 +755,7 @@ mod tests {
             map: &map,
             held: &held,
             original_surface: Some("Projectile"),
+            draw: false,
         };
         let p = validate(&good(), &expect).unwrap_err();
         assert!(p.iter().any(|m| m.contains("retest")), "{p:?}");
@@ -718,5 +765,64 @@ mod tests {
             json!(1),
         );
         assert_eq!(validate(&lower, &expect).unwrap().cue_distance, 1);
+    }
+
+    /// [`run`] where the drawing type is offered.
+    fn run_offered(args: &Value) -> Result<Problem, Vec<String>> {
+        let held: HashSet<String> = ["velocity".to_owned()].into();
+        let map = map();
+        let plan = plan();
+        let expect = Expect {
+            plan: &plan,
+            map: &map,
+            held: &held,
+            original_surface: None,
+            draw: true,
+        };
+        validate(args, &expect)
+    }
+
+    /// Commit-first for a drawing: without the rubric there is nothing fixed
+    /// to judge the picture by, so nothing is posed. Where the type is not
+    /// offered (a set, no pad, a model that cannot see) it does not exist.
+    #[test]
+    fn a_draw_problem_needs_its_rubric_and_is_unknown_where_it_is_not_offered() {
+        let rubric = json!([
+            { "id": "axes", "criterion": "Both axes are drawn and named", "essential": true },
+            { "id": "peak", "criterion": "The curve has one maximum", "essential": true }
+        ]);
+        let draw = with(good(), "type", json!("draw"));
+        let said = run(&draw, &["velocity"]).unwrap_err().join("\n");
+        assert!(said.contains("standard, critique or design"), "{said}");
+        assert!(!said.contains("draw"), "{said}");
+
+        let said = run_offered(&draw).unwrap_err().join("\n");
+        assert!(said.contains("before any drawing exists"), "{said}");
+        let one = with(draw.clone(), "rubric", json!([rubric[0]]));
+        let said = run_offered(&one).unwrap_err().join("\n");
+        assert!(said.contains("has 1 criteria"), "{said}");
+
+        let full = with(draw, "rubric", rubric);
+        let ok = run_offered(&full).unwrap();
+        assert_eq!(ok.kind, ProblemType::Draw);
+        assert_eq!(ok.rubric.len(), 2);
+
+        // What a correct drawing shows is the key; a script or marks judge
+        // a value, which a drawing is not.
+        let keyless = with(full.clone(), "finalAnswer", json!(""));
+        let said = run_offered(&keyless).unwrap_err().join("\n");
+        assert!(said.contains("what a correct drawing shows"), "{said}");
+        let script = json!({ "language": "python", "code": "print(1)" });
+        let scripted = with(full.clone(), "check", script);
+        let said = run_offered(&scripted).unwrap_err().join("\n");
+        assert!(said.contains("takes no `check`"), "{said}");
+        let marked = with(full, "marks", json!(5));
+        let said = run_offered(&marked).unwrap_err().join("\n");
+        assert!(said.contains("takes no `marks`"), "{said}");
+
+        // A card is never a problem type: a deck's cards come another way.
+        let card = with(good(), "type", json!("card"));
+        let said = run_offered(&card).unwrap_err().join("\n");
+        assert!(said.contains("design or draw"), "{said}");
     }
 }

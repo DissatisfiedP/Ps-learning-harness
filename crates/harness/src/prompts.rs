@@ -998,6 +998,37 @@ mod tests {
         );
     }
 
+    /// A format's instructions reach only the agent that has its tools, and
+    /// only while the format is offered: the drawing block with `draw`
+    /// (tutor and coach), the card deck with `cards` (coach alone), the
+    /// multiple-response rule always and for the tutor alone.
+    #[test]
+    fn question_format_blocks_follow_their_flags_and_their_agent() {
+        const TUTOR_DRAW: &str = "When the answer is a picture";
+        const COACH_DRAW: &str = "- **Draw** (`type: \"draw\"`)";
+        const CARDS: &str = "- **cards:** a quick recall deck";
+        const MULTI: &str = "When more than one option is right";
+        let gated = [TUTOR_DRAW, COACH_DRAW, CARDS, "cards_commit"];
+        for (label, text) in &compose_matrix(&flags()) {
+            let tutor = label.starts_with("tutor/");
+            assert_eq!(text.contains(MULTI), tutor, "{label}");
+            for absent in gated {
+                assert!(!text.contains(absent), "{label} holds {absent:?}");
+            }
+        }
+        let both = HashSet::from(["draw".to_owned(), "cards".to_owned()]);
+        for (label, text) in &compose_matrix(&both) {
+            assert!(!text.contains("{{"), "{label} left a placeholder");
+            let tutor = label.starts_with("tutor/");
+            let coach = label == "coach";
+            assert_eq!(text.contains(TUTOR_DRAW), tutor, "{label}");
+            assert_eq!(text.contains(COACH_DRAW), coach, "{label}");
+            assert_eq!(text.contains(CARDS), coach, "{label}");
+            assert_eq!(text.contains("cards_commit"), coach, "{label}");
+            assert_eq!(text.contains(MULTI), tutor, "{label}");
+        }
+    }
+
     /// Having a video watched is described only to an agent that has the
     /// tool (the `video` flag: a TwelveLabs key is set), and only the tutor
     /// and the researcher ever are: with the flag on, no other agent's

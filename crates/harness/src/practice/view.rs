@@ -9,7 +9,9 @@
 //! what the learner must not read yet: the plan (it names the target), the
 //! committed problem, the checkers' reasons, the coach's private diagnosis,
 //! tool arguments and results, and the coach's own text while it is still
-//! writing a problem.
+//! writing a problem. A card's back is the one piece of the key shown before
+//! its problem ends: it appears in [`CardView`] once the learner's answer to
+//! that card is locked, and nowhere before.
 
 use std::collections::HashSet;
 
@@ -66,6 +68,33 @@ pub struct ResultView {
     pub reveal: Reveal,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marks_awarded: Option<u32>,
+    /// A drawing problem: the coach's mark on each committed criterion and
+    /// what it says it saw in the drawing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub criteria: Vec<crate::drawing::CriterionMark>,
+    /// A drawing problem: the share of criteria met, 0–100.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<u8>,
+}
+
+/// A card of a deck as the learner may see it. `back` and `accept` are
+/// present only once the card has an answer: the learner's answer is locked
+/// before they can read the key.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardView {
+    pub answered: bool,
+    /// What the learner typed; absent before an answer and for a give-up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// The learner chose "I don't know".
+    pub gave_up: bool,
+    /// Code matched the answer to the back or an accepted variant.
+    pub matched: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub accept: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -87,6 +116,9 @@ pub struct ProblemView {
     pub posed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marks: Option<u32>,
+    /// A card of a deck (`type: "card"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<CardView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<ResultView>,
 }
@@ -133,6 +165,8 @@ pub struct Can {
     pub next: bool,
     pub end: bool,
     pub submit_set: bool,
+    /// A card of the deck is waiting for its answer.
+    pub card_answer: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,7 +177,9 @@ pub struct PracticeView {
     pub legacy: bool,
     pub format: &'static str,
     /// `writing` | `open` | `concluded` | `set-writing` | `set-open` |
-    /// `set-review` | `ended`.
+    /// `set-review` | `cards-writing` | `cards-open` (cards left to answer)
+    /// | `cards-checking` (all answered, the coach owes its judgement of
+    /// some) | `cards-review` (all concluded) | `ended`.
     pub status: &'static str,
     pub wrap_up: bool,
     pub set_size: Option<u32>,
@@ -214,8 +250,36 @@ fn format_name(f: Format) -> &'static str {
     match f {
         Format::Set => "set",
         Format::Exam => "exam",
-        _ => "stream",
+        Format::Cards => "cards",
+        // `check` and `predict` are teaching formats: no practice session
+        // starts as one.
+        Format::Stream | Format::Check | Format::Predict => "stream",
     }
+}
+
+/// A card as the learner may see it: the key only once an answer is locked.
+fn card_view(r: &ProblemRecord) -> Option<CardView> {
+    let p = r.problem().filter(|p| p.kind == ProblemType::Card)?;
+    let attempt = r.attempts.first();
+    let answered = attempt.is_some();
+    let answer = attempt.map(|a| a.text.clone()).filter(|t| !t.is_empty());
+    let matched = r
+        .conclusion
+        .as_ref()
+        .is_some_and(|(c, _)| c.by == "app" && c.verdict == Verdict::Correct);
+    let accept = if answered {
+        p.acceptable_variants.clone()
+    } else {
+        Vec::new()
+    };
+    Some(CardView {
+        answered,
+        gave_up: answered && answer.is_none(),
+        answer,
+        matched,
+        back: answered.then(|| p.final_answer.clone()),
+        accept,
+    })
 }
 
 fn problem_view(map: &KnowledgeMap, r: &ProblemRecord) -> ProblemView {
@@ -243,6 +307,8 @@ fn problem_view(map: &KnowledgeMap, r: &ProblemRecord) -> ProblemView {
                 rubric: p.rubric.clone(),
             },
             marks_awarded: c.marks_awarded,
+            criteria: c.criteria.clone(),
+            score: c.score,
         }),
         _ => None,
     };
@@ -264,6 +330,7 @@ fn problem_view(map: &KnowledgeMap, r: &ProblemRecord) -> ProblemView {
         hints: r.hints.len(),
         posed_at: r.posed_at.clone(),
         marks: problem.and_then(|p| p.marks),
+        card: card_view(r).filter(|_| posed),
         result,
     }
 }
@@ -272,6 +339,16 @@ fn problem_view(map: &KnowledgeMap, r: &ProblemRecord) -> ProblemView {
 fn status(s: &PracticeState) -> &'static str {
     if s.ended {
         "ended"
+    } else if s.is_cards() {
+        if !s.writing().is_empty() || s.problems.is_empty() {
+            "cards-writing"
+        } else if !s.cards_unanswered().is_empty() {
+            "cards-open"
+        } else if !s.cards_unjudged().is_empty() {
+            "cards-checking"
+        } else {
+            "cards-review"
+        }
     } else if s.is_set() {
         if !s.writing().is_empty() || s.problems.is_empty() {
             "set-writing"
@@ -320,7 +397,7 @@ pub fn build_at(
     // left by handing it in, not by ending.
     let closed = exam.as_ref().is_some_and(|e| e.closed);
     let can = Can {
-        submit: live && matches!(status, "open" | "concluded" | "set-review"),
+        submit: live && matches!(status, "open" | "concluded" | "set-review" | "cards-review"),
         hint: live && !set && status == "open",
         dismiss: live && !set && status == "open",
         next: live && !set && status == "concluded" && (!s.wrap_up || s.retests_left() > 0),
@@ -329,6 +406,7 @@ pub fn build_at(
             && !status.ends_with("writing")
             && !(exam.is_some() && status == "set-open"),
         submit_set: live && status == "set-open" && !closed,
+        card_answer: live && status == "cards-open",
     };
     PracticeView {
         session_id: session_id.to_owned(),
@@ -603,7 +681,7 @@ pub fn learner_session(session: &mut Session) {
 
 /// The user messages of a practice session the app wrote for the coach alone.
 pub fn is_app_message(m: &StoredMessage) -> bool {
-    matches!(m.tag.as_deref(), Some(tag::NEXT | tag::END))
+    matches!(m.tag.as_deref(), Some(tag::NEXT | tag::END | tag::CARDS))
 }
 
 #[cfg(test)]
@@ -719,6 +797,8 @@ mod tests {
             confidence: Some(70),
             by: "coach".into(),
             marks_awarded: None,
+            criteria: Vec::new(),
+            score: None,
         }
     }
 
@@ -787,6 +867,7 @@ mod tests {
             problem_id: "p1".into(),
             text: "6 V".into(),
             confidence: Some(70),
+            drawn: false,
         }));
         ops.push(practice(PracticeEvent::Conclude {
             problem_id: "p1".into(),
@@ -867,6 +948,7 @@ mod tests {
             problem_id: "p1".into(),
             text: "6 V\n\n[confidence: 70% — Fairly sure]".into(),
             confidence: Some(70),
+            drawn: false,
         }));
         ops.push(submission("6 V\n\n[confidence: 70% — Fairly sure]"));
         let view = build("s", &ops, &k, (false, None), None);
@@ -1040,5 +1122,108 @@ mod tests {
             Some(3)
         );
         assert!(done.can.end && !done.can.submit_set);
+    }
+
+    fn card_problem() -> Problem {
+        Problem {
+            statement: "What does Ohm's law state?".into(),
+            kind: ProblemType::Card,
+            solution: vec![],
+            final_answer: "CARD-BACK".into(),
+            acceptable_variants: vec!["CARD-VARIANT".into()],
+            cue_distance: 0,
+            surface: "card".into(),
+            ..problem()
+        }
+    }
+
+    /// A deck of one card, posed and not answered.
+    fn deck_ops() -> Vec<Op> {
+        let mut request = new_message(Role::User, "next: secret-target".into());
+        request.tag = Some(tag::NEXT.into());
+        vec![
+            practice(PracticeEvent::Start {
+                format: Format::Cards,
+                picked: vec![],
+                size: Some(5),
+                exam: None,
+            }),
+            practice(PracticeEvent::Next {
+                problem_id: "c1".into(),
+                index: 0,
+                plan: plan(),
+            }),
+            Op::Message(request),
+            tool_call("cards_commit"),
+            practice(PracticeEvent::Commit {
+                problem_id: "c1".into(),
+                problem: card_problem(),
+                checks: Checks::default(),
+            }),
+            practice(PracticeEvent::Pose {
+                problem_id: "c1".into(),
+            }),
+        ]
+    }
+
+    /// Everything the UI can be given for `ops`: the view, the loaded
+    /// session and the op events.
+    fn all_the_ui_gets(ops: &[Op]) -> String {
+        let view = build("s", ops, &KnowledgeMap::default(), (false, None), None);
+        let mut loaded = session(ops.to_vec());
+        learner_session(&mut loaded);
+        let events: Vec<Value> = ops.iter().filter_map(|o| learner_op(o, false)).collect();
+        format!(
+            "{}\n{}\n{}",
+            serde_json::to_string(&view).unwrap(),
+            serde_json::to_string(&loaded).unwrap(),
+            Value::Array(events)
+        )
+    }
+
+    /// The answer to a card is locked before its key can be read: until the
+    /// card has an attempt, nothing the UI is given holds the back.
+    #[test]
+    fn a_card_gives_up_its_back_only_once_it_has_an_answer() {
+        let mut ops = deck_ops();
+        let view = build("s", &ops, &KnowledgeMap::default(), (false, None), None);
+        assert_eq!((view.format, view.status), ("cards", "cards-open"));
+        assert!(view.can.card_answer && !view.can.submit && !view.can.hint);
+        let card = view.problems[0].card.as_ref().unwrap();
+        assert!(!card.answered && card.back.is_none() && card.accept.is_empty());
+        let shown = all_the_ui_gets(&ops);
+        assert!(shown.contains("What does Ohm's law state?"), "{shown}");
+        for secret in ["CARD-BACK", "CARD-VARIANT", "secret-target"] {
+            assert!(!shown.contains(secret), "{secret} leaked: {shown}");
+        }
+
+        // An answer code could not match: the key is shown, the verdict
+        // waits for the coach, and the app's request to it stays private.
+        ops.push(practice(PracticeEvent::Attempt {
+            problem_id: "c1".into(),
+            text: "voltage is current times resistance".into(),
+            confidence: None,
+            drawn: false,
+        }));
+        let mut request = new_message(Role::User, "PRIVATE-REQUEST".into());
+        request.tag = Some(tag::CARDS.into());
+        ops.push(Op::Message(request));
+        let view = build("s", &ops, &KnowledgeMap::default(), (false, None), None);
+        assert_eq!(view.status, "cards-checking");
+        assert!(!view.can.card_answer && !view.can.submit);
+        let card = view.problems[0].card.as_ref().unwrap();
+        assert_eq!(card.back.as_deref(), Some("CARD-BACK"));
+        assert_eq!(card.accept, ["CARD-VARIANT"]);
+        assert!(card.answered && !card.matched && !card.gave_up);
+        assert!(view.problems[0].result.is_none());
+        assert!(!all_the_ui_gets(&ops).contains("PRIVATE-REQUEST"));
+
+        ops.push(practice(PracticeEvent::Conclude {
+            problem_id: "c1".into(),
+            conclusion: conclusion(),
+        }));
+        let view = build("s", &ops, &KnowledgeMap::default(), (false, None), None);
+        assert_eq!(view.status, "cards-review");
+        assert!(view.can.submit && view.can.end && !view.can.next);
     }
 }

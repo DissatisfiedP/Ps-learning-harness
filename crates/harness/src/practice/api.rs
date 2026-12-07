@@ -135,7 +135,7 @@ impl Harness {
     }
 
     /// The scheduler's plans for what the session needs next: one problem for
-    /// a stream, the whole set for a set.
+    /// a stream, the whole set for a set, every card of a deck.
     fn schedule(&self, session_id: &str, s: &PracticeState) -> Result<Vec<ProblemPlan>, Error> {
         let map = crate::knowledge::load(&self.repo)?;
         let model: LearnerModel = learner::load_with(&self.repo, &map)?;
@@ -157,6 +157,8 @@ impl Harness {
                 s.size.unwrap_or(DEFAULT_SET_SIZE) as usize,
             );
             scheduler::plan_exam(&ctx, &targets)
+        } else if s.is_cards() {
+            scheduler::plan_cards(&ctx, s.size.unwrap_or(super::DEFAULT_CARDS_SIZE))
         } else if s.is_set() {
             scheduler::plan_set(&ctx, s.size.unwrap_or(DEFAULT_SET_SIZE))
         } else {
@@ -187,6 +189,12 @@ impl Harness {
                 "[exam paper] Write all {} problems of the exam paper now, privately, in the style of past papers, and commit each with problem_commit (pass its `problemId`, its `marks` and its mark scheme as the `rubric`). The paper is timed at {} minutes by the app. Give no hints and no verdicts until the learner hands it in.\n\nnext: {}",
                 asked.len(),
                 exam.budget_sec / 60,
+                Value::Array(asked)
+            )
+        } else if s.is_cards() {
+            format!(
+                "[cards] Write one card for each of the {} ideas below, privately, and commit them all in one cards_commit call (each card carries the `problemId` of its idea). A card names its idea: no disguise and no host. The learner answers the whole deck before you say anything about it.\n\nnext: {}",
+                asked.len(),
                 Value::Array(asked)
             )
         } else if s.is_set() {
@@ -261,7 +269,7 @@ impl Harness {
 
     /// Start a Practice session on the ideas the learner picked (none: the
     /// scheduler picks what is due or weak) and run the coach until the first
-    /// problem is posed.
+    /// problem is posed (a set: all of them; a card deck: every card).
     pub async fn start_practice(
         self: &Arc<Self>,
         targets: &[String],
@@ -271,6 +279,7 @@ impl Harness {
         let format = match format.trim() {
             "" | "stream" => Format::Stream,
             "set" => Format::Set,
+            "cards" => Format::Cards,
             "exam" => {
                 return Err(Error::Invalid(
                     "an exam paper starts from the exam goal's session (start_exam), with a time budget".into(),
@@ -278,7 +287,7 @@ impl Harness {
             }
             other => {
                 return Err(Error::Invalid(format!(
-                    "unknown practice format `{other}` (stream or set)"
+                    "unknown practice format `{other}` (stream, set or cards)"
                 )))
             }
         };
@@ -290,6 +299,17 @@ impl Harness {
                         "a set has {} to {} problems",
                         SET_SIZE.start(),
                         SET_SIZE.end()
+                    )));
+                }
+                Some(n)
+            }
+            (Format::Cards, s) => {
+                let n = s.unwrap_or(super::DEFAULT_CARDS_SIZE);
+                if !super::CARDS_SIZE.contains(&n) {
+                    return Err(Error::Invalid(format!(
+                        "a deck has {} to {} cards",
+                        super::CARDS_SIZE.start(),
+                        super::CARDS_SIZE.end()
                     )));
                 }
                 Some(n)
@@ -315,8 +335,13 @@ impl Harness {
                 picked.push(canonical);
             }
         }
+        let what = if format == Format::Cards {
+            "Cards"
+        } else {
+            "Practice"
+        };
         let title = if picked.is_empty() {
-            "Practice: what is due".to_owned()
+            format!("{what}: what is due")
         } else {
             let names: Vec<String> = picked
                 .iter()
@@ -324,7 +349,7 @@ impl Harness {
                 .filter_map(|id| map.node(id).map(|n| n.title.clone()))
                 .collect();
             format!(
-                "Practice: {}{}",
+                "{what}: {}{}",
                 names.join(", "),
                 if picked.len() > 3 { ", …" } else { "" }
             )
@@ -393,6 +418,18 @@ impl Harness {
         if s.ended {
             return Err(Error::Invalid("this practice session has ended".into()));
         }
+        // A deck is answered whole before the coach speaks; a question
+        // about it comes after its review, as after a set.
+        if s.is_cards() && (!s.writing().is_empty() || !s.cards_unanswered().is_empty()) {
+            return Err(Error::Invalid(
+                "answer the cards first: a question about the deck comes after it".into(),
+            ));
+        }
+        if s.cards_checking() {
+            return Err(Error::Invalid(
+                "the cards are still being checked (resume the turn if it stopped)".into(),
+            ));
+        }
         let open = s.open().map(|r| r.id.clone());
         if s.is_set() && !s.set_submitted {
             return Err(Error::Invalid(
@@ -410,6 +447,7 @@ impl Harness {
                     problem_id,
                     text: body.clone(),
                     confidence,
+                    drawn: attachments.iter().any(|a| a.kind == "image"),
                 },
             )?;
         }
@@ -429,6 +467,9 @@ impl Harness {
     pub async fn practice_hint(self: &Arc<Self>, session_id: &str) -> Result<(), Error> {
         let _turn = self.try_turn(session_id)?;
         let (_, s) = self.practice_session(session_id)?;
+        if s.is_cards() {
+            return Err(Error::Invalid("a card deck has no hints".into()));
+        }
         if s.exam.is_some() {
             return Err(Error::Invalid("an exam paper has no hints".into()));
         }
@@ -462,6 +503,11 @@ impl Harness {
     pub async fn practice_dismiss(self: &Arc<Self>, session_id: &str) -> Result<(), Error> {
         let _turn = self.try_turn(session_id)?;
         let (_, s) = self.practice_session(session_id)?;
+        if s.is_cards() {
+            return Err(Error::Invalid(
+                "a card is not skipped: choose \"I don't know\" on it".into(),
+            ));
+        }
         let Some(open) = s.open().filter(|_| !s.is_set()) else {
             return Err(Error::Invalid("there is no open problem to skip".into()));
         };
@@ -510,6 +556,11 @@ impl Harness {
     pub async fn practice_next(self: &Arc<Self>, session_id: &str) -> Result<(), Error> {
         let _turn = self.try_turn(session_id)?;
         let (_, s) = self.practice_session(session_id)?;
+        if s.is_cards() {
+            return Err(Error::Invalid(
+                "a deck ends with its review; start another deck or end the session".into(),
+            ));
+        }
         if s.is_set() {
             return Err(Error::Invalid(
                 "a set ends with its review; start another set or end the session".into(),
@@ -558,6 +609,11 @@ impl Harness {
         }
         let _turn = self.try_turn(session_id)?;
         let (_, s) = self.practice_session(session_id)?;
+        if s.is_cards() {
+            return Err(Error::Invalid(
+                "a card deck is answered one card at a time, not handed in".into(),
+            ));
+        }
         if !s.is_set() {
             return Err(Error::Invalid(
                 "only a set is handed in whole; submit answers one at a time".into(),
@@ -634,6 +690,7 @@ impl Harness {
                             problem_id: r.id.clone(),
                             text: text.to_owned(),
                             confidence: a.confidence,
+                            drawn: a.sketch.is_some(),
                         },
                     )?;
                     let mut line = format!(
@@ -692,6 +749,7 @@ impl Harness {
                     attempts: vec![super::state::Attempt {
                         text: String::new(),
                         confidence: None,
+                        drawn: false,
                         at: r.posed_at.clone().unwrap_or_default(),
                     }],
                     ..r.clone()
@@ -719,7 +777,8 @@ impl Harness {
                 "this practice session has already ended".into(),
             ));
         }
-        if s.open().is_some() {
+        // A deck may be left with cards unanswered: they get no outcome.
+        if s.open().is_some() && !s.is_cards() {
             return Err(Error::Invalid(
                 "finish or skip the open problem before ending".into(),
             ));
@@ -733,12 +792,14 @@ impl Harness {
                 skipped_retests: skip_retests || s.retests_left() > 0,
             },
         )?;
-        // One closing line, only when there is calibration to report.
+        // One closing line, only when there is calibration to report. A
+        // deck gets none: a card carries no confidence, and the turn would
+        // be a model call the deck does not need.
         let calibrated = learner::read_outcomes(&self.repo)
             .ok()
             .and_then(|(o, _)| calibration_of(&o))
             .is_some();
-        if calibrated {
+        if calibrated && !s.is_cards() {
             self.practice_append(
                 session_id,
                 app_message(
@@ -769,11 +830,21 @@ impl Harness {
         if s.ended {
             return Err(Error::Invalid("this practice session has ended".into()));
         }
-        if s.writing().is_empty() && !owes_turn(&ops) {
+        let owed = if s.is_cards() {
+            // A deck owes a turn while it is being written, while answers
+            // wait for the coach's judgement, and after a question asked in
+            // its review; never while cards are left to answer.
+            let review = s.cards_unanswered().is_empty() && s.cards_unjudged().is_empty();
+            !s.writing().is_empty() || s.cards_checking() || (review && owes_turn(&ops))
+        } else {
+            !s.writing().is_empty() || owes_turn(&ops)
+        };
+        if !owed {
             return Err(Error::Invalid(
                 "nothing to resume: the coach is waiting for you".into(),
             ));
         }
+        self.ensure_grading_request(session_id, &ops, &s)?;
         drop(ops);
         self.coach_turn(session_id).await
     }

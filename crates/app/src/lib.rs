@@ -445,6 +445,21 @@ async fn practice_resume(h: H<'_>, session_id: String) -> Result<()> {
     h.practice_resume(&session_id).await.map_err(err)
 }
 
+/// The learner's answer to one card of a deck. No model runs, unless this
+/// was the last card and an answer still needs the coach's judgement.
+#[tauri::command]
+async fn practice_card_answer(
+    h: H<'_>,
+    session_id: String,
+    problem_id: String,
+    text: String,
+    dont_know: bool,
+) -> Result<()> {
+    h.practice_card_answer(&session_id, &problem_id, &text, dont_know)
+        .await
+        .map_err(err)
+}
+
 // ---- Exam mode (docs/ui-design.md §11c) -------------------------------------------
 
 /// The exam goal's ranked plan, the day's sitting, the mix and the score estimate.
@@ -565,6 +580,13 @@ async fn mentions(
 #[tauri::command]
 fn vision_capabilities(h: H<'_>) -> harness::VisionCapabilities {
     h.vision_capabilities()
+}
+
+/// The UI's report of whether this screen has a scratch pad that can be
+/// drawn on. A drawing question is offered only where it has one.
+#[tauri::command]
+fn set_scratch_pad(h: H<'_>, available: bool) {
+    h.set_scratch_pad(available);
 }
 
 #[tauri::command]
@@ -1289,6 +1311,7 @@ pub fn run() {
             practice_submit_set,
             practice_end,
             practice_resume,
+            practice_card_answer,
             exam_plan,
             start_exam,
             practice_exam_save,
@@ -1331,6 +1354,7 @@ pub fn run() {
             attachment_data,
             mentions,
             vision_capabilities,
+            set_scratch_pad,
             attach_workspace,
             detach_workspace,
             workspace_path,

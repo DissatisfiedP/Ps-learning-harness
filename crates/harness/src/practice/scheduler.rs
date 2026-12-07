@@ -327,25 +327,19 @@ fn parked(trail: &[Step], target: &str) -> bool {
     )
 }
 
-/// The target for the next problem and why.
-fn choose_target(ctx: &Context, trail: &[Step]) -> Result<(String, &'static str), String> {
-    let pool = pool(ctx);
-    if pool.is_empty() {
-        return Err(if ctx.state.picked.is_empty() {
-            "the knowledge graph has no ideas to practise yet".into()
-        } else {
-            "none of the picked ideas is in the knowledge graph any more".into()
-        });
+/// Why there is nothing to practise, for the learner.
+fn empty_pool(ctx: &Context) -> String {
+    if ctx.state.picked.is_empty() {
+        "the knowledge graph has no ideas to practise yet".into()
+    } else {
+        "none of the picked ideas is in the knowledge graph any more".into()
     }
-    let last_target = trail.last().map(|s| s.target.as_str());
-    let mut candidates: Vec<&String> = pool.iter().filter(|id| !parked(trail, id)).collect();
-    if candidates.is_empty() {
-        // Every candidate is parked: the learner still came to practise.
-        candidates = pool.iter().collect();
-    }
-    if candidates.len() > 1 {
-        candidates.retain(|id| Some(id.as_str()) != last_target);
-    }
+}
+
+/// The candidates in the order the scheduler prefers them: the fewest
+/// problems in this session so far (`trail`) first, then class, then the
+/// most load-bearing dependents, then the lowest R, then id.
+fn rank(ctx: &Context, candidates: Vec<&String>, trail: &[Step]) -> Vec<Ranked> {
     let mut ranked: Vec<Ranked> = candidates
         .into_iter()
         .map(|id| {
@@ -368,7 +362,25 @@ fn choose_target(ctx: &Context, trail: &[Step]) -> Result<(String, &'static str)
             .then(a.r.total_cmp(&b.r))
             .then_with(|| a.id.cmp(&b.id))
     });
-    let best = ranked.swap_remove(0);
+    ranked
+}
+
+/// The target for the next problem and why.
+fn choose_target(ctx: &Context, trail: &[Step]) -> Result<(String, &'static str), String> {
+    let pool = pool(ctx);
+    if pool.is_empty() {
+        return Err(empty_pool(ctx));
+    }
+    let last_target = trail.last().map(|s| s.target.as_str());
+    let mut candidates: Vec<&String> = pool.iter().filter(|id| !parked(trail, id)).collect();
+    if candidates.is_empty() {
+        // Every candidate is parked: the learner still came to practise.
+        candidates = pool.iter().collect();
+    }
+    if candidates.len() > 1 {
+        candidates.retain(|id| Some(id.as_str()) != last_target);
+    }
+    let best = rank(ctx, candidates, trail).swap_remove(0);
     Ok((best.id, best.why))
 }
 
@@ -474,6 +486,48 @@ pub fn plan_set(ctx: &Context, size: u32) -> Result<Vec<ProblemPlan>, String> {
         });
         plans.push(plan);
     }
+    Ok(plans)
+}
+
+/// The plans of a card deck (architecture §4.13): the ideas in the order the
+/// scheduler prefers them ([`rank`], the key a problem's target is chosen
+/// by), each idea once, at most `size` and fewer when the pool is smaller.
+/// A perceptual idea gets no card: what it holds is recognised by looking,
+/// not stated. A card names its idea, so its plan has cue distance 0, no
+/// hosts, no distractor and no plugins, and asks for what the idea states.
+pub fn plan_cards(ctx: &Context, size: u32) -> Result<Vec<ProblemPlan>, String> {
+    let pool = pool(ctx);
+    if pool.is_empty() {
+        return Err(empty_pool(ctx));
+    }
+    let stateable = |id: &&String| {
+        let node = ctx.map.node(id);
+        node.is_some_and(|n| !matches!(n.kind, crate::state::Kind::Perceptual))
+    };
+    let candidates: Vec<&String> = pool.iter().filter(stateable).collect();
+    if candidates.is_empty() {
+        return Err(
+            "these ideas are all recognised by looking, and a card asks for what an idea states: there is nothing to put on a card"
+                .into(),
+        );
+    }
+    let plans = rank(ctx, candidates, &[])
+        .into_iter()
+        .take(size as usize)
+        .map(|r| ProblemPlan {
+            reached: reached_level(ctx, &r.id),
+            aim: ctx.taught.aim.get(&r.id).copied(),
+            target: r.id,
+            layer: Layer::Recall,
+            level: Level::Explain,
+            cue_distance: 0,
+            hosts: Vec::new(),
+            is_distractor: false,
+            why: r.why.into(),
+            retest_of: None,
+            plugins: Vec::new(),
+        })
+        .collect();
     Ok(plans)
 }
 
@@ -591,6 +645,7 @@ mod tests {
             grader: Grader::Committed,
             duration_sec: 120,
             level: None,
+            score: None,
         }
     }
 
@@ -944,5 +999,63 @@ mod tests {
         };
         let err = plan_next(&ctx(&map, &m, &taught, &gone, 2), &[]).unwrap_err();
         assert!(err.contains("picked"), "{err}");
+    }
+
+    /// The deck's ideas: what is due before what is new, each idea once, no
+    /// perceptual idea, and a short deck when the pool is small.
+    #[test]
+    fn a_deck_takes_each_idea_once_in_scheduler_order_and_skips_perceptual_ideas() {
+        let fact = |id: &str| GraphOp::node(id, Some(id), "s", Kind::Fact, "t", None);
+        let map = fold(&[
+            GraphOp::topic("t", "T", None),
+            fact("new-b"),
+            fact("new-a"),
+            fact("fresh"),
+            fact("due"),
+            GraphOp::node("look", Some("look"), "s", Kind::Perceptual, "t", None),
+        ]);
+        // `look` has an open misconception, the class that otherwise leads.
+        let mut seen = outcome("m", 39, "look", Layer::Recall, Verdict::Wrong);
+        seen.miss_class = Some(MissClass::Structural);
+        seen.misconception = Some("mixes the two shapes".into());
+        let log = vec![
+            outcome("d", 1, "due", Layer::Recall, Verdict::Correct),
+            outcome("f", 39, "fresh", Layer::Recall, Verdict::Correct),
+            seen,
+        ];
+        let m = model(&log);
+        let taught = Taught::default();
+        let state = PracticeState::default();
+        let c = ctx(&map, &m, &taught, &state, 40);
+
+        let deck = plan_cards(&c, 10).unwrap();
+        let targets: Vec<&str> = deck.iter().map(|p| p.target.as_str()).collect();
+        assert_eq!(targets, ["due", "fresh", "new-a", "new-b"], "{deck:?}");
+        let whys: Vec<&str> = deck.iter().map(|p| p.why.as_str()).collect();
+        assert_eq!(whys, ["due", "layer", "new", "new"]);
+        for p in &deck {
+            assert_eq!(
+                (p.layer, p.level, p.cue_distance),
+                (Layer::Recall, Level::Explain, 0)
+            );
+            assert!(p.hosts.is_empty() && !p.is_distractor);
+            assert!(p.plugins.is_empty() && p.retest_of.is_none());
+        }
+
+        // A shorter deck is the head of the same order.
+        let two = plan_cards(&c, 2).unwrap();
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[1].target, "fresh");
+
+        // A pool of perceptual ideas has nothing to put on a card.
+        let picked = PracticeState {
+            picked: vec!["look".into()],
+            ..Default::default()
+        };
+        let err = plan_cards(&ctx(&map, &m, &taught, &picked, 40), 5).unwrap_err();
+        assert!(err.contains("nothing to put on a card"), "{err}");
+        let empty = fold(&[]);
+        let err = plan_cards(&ctx(&empty, &m, &taught, &state, 40), 5).unwrap_err();
+        assert!(err.contains("no ideas"), "{err}");
     }
 }

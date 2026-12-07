@@ -8,6 +8,7 @@ mod attachments;
 mod branches;
 mod config;
 mod dictation;
+pub mod drawing;
 pub mod events;
 pub mod exam;
 mod extraction;
@@ -255,6 +256,10 @@ pub struct Harness {
     /// Seconds added to the clock exam papers are timed on (see
     /// [`Harness::skew_clock`]); 0 outside tests.
     pub(crate) clock_skew_secs: AtomicI64,
+    /// The UI reported that this screen has a scratch pad that can be drawn
+    /// on ([`Harness::set_scratch_pad`]). False until it reports, so a
+    /// drawing question is never offered to a screen that cannot answer it.
+    pub(crate) scratch_pad: AtomicBool,
 }
 
 impl Harness {
@@ -316,6 +321,7 @@ impl Harness {
             refresh_lock: tokio::sync::Mutex::new(()),
             dictation: tokio::sync::Mutex::new(None),
             clock_skew_secs: AtomicI64::new(0),
+            scratch_pad: AtomicBool::new(false),
         })
         .inspect(|harness: &Self| {
             // Chips don't survive a restart, so neither do their staged images.
@@ -1034,6 +1040,22 @@ impl Harness {
             tutor: self.role_vision(ModelRole::Tutor),
             practice: self.role_vision(ModelRole::Tutor),
         }
+    }
+
+    /// The UI's report of whether this screen has a scratch pad the learner
+    /// can draw on (`docs/ui-design.md` §7.2.19). Device-local and never
+    /// stored: it is read at every compose.
+    pub fn set_scratch_pad(&self, available: bool) {
+        self.scratch_pad.store(available, Ordering::SeqCst);
+    }
+
+    /// Whether a drawing question (`draw`) may be offered now: this screen
+    /// has a scratch pad, and the Tutor model (the tutor and the coach both
+    /// run on it) is not known to lack vision. A model whose vision is
+    /// unknown counts as able, the rule every image path here follows.
+    pub(crate) fn draw_available(&self) -> bool {
+        let pad = self.scratch_pad.load(Ordering::SeqCst);
+        pad && self.role_vision(ModelRole::Tutor) != Some(false)
     }
 
     /// Metadata for a plugin's interactive view: what the UI needs to build

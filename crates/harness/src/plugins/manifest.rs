@@ -117,8 +117,8 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Every core tool name any agent can receive (tutor in every phase, with
-/// and without a workspace; planner; researcher). Plugin ids and tool names
-/// must not collide with these.
+/// every option on; planner; researcher; the coach in a problem session and
+/// in a card deck). Plugin ids and tool names must not collide with these.
 pub fn core_tool_names() -> std::collections::BTreeSet<String> {
     use crate::state::Phase;
     use crate::tools;
@@ -130,17 +130,15 @@ pub fn core_tool_names() -> std::collections::BTreeSet<String> {
         Phase::Teach,
         Phase::Close,
     ] {
-        for workspace in [false, true] {
-            names.extend(
-                tools::tutor_tools(phase, workspace)
-                    .into_iter()
-                    .map(|t| t.name),
-            );
-        }
+        // The widest list of the phase: every tool an option can add.
+        let tutor = tools::tutor_tools(phase, tools::TutorOptions::ALL);
+        names.extend(tutor.into_iter().map(|t| t.name));
     }
     names.extend(tools::planner_tools().into_iter().map(|t| t.name));
     names.extend(tools::researcher_tools().into_iter().map(|t| t.name));
-    names.extend(tools::coach_tools().into_iter().map(|t| t.name));
+    for options in [tools::CoachOptions::DRAW, tools::CoachOptions::CARDS] {
+        names.extend(tools::coach_tools(options).into_iter().map(|t| t.name));
+    }
     names.extend([
         tools::checker_audit_tool().name,
         tools::checker_necessity_tool().name,

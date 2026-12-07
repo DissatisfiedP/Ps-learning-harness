@@ -434,6 +434,13 @@ impl Harness {
         if workspace {
             flags.insert("workspace".to_owned());
         }
+        // A drawing question needs a pad on this screen and a model that
+        // can see (`Harness::draw_available`). The prompt block and the
+        // schema fields come from this one value, so they cannot disagree.
+        let draw = matches!(phase, Phase::Measure | Phase::Teach) && self.draw_available();
+        if draw {
+            flags.insert("draw".to_owned());
+        }
         // What this device lacks (docs/sync-build.md, "Sessions on mobile"):
         // desktop-only plugins the session used, and a folder attached on
         // another device. Their lines go under the pinned state.
@@ -586,7 +593,12 @@ impl Harness {
         };
         let mut system = composer.compose_tutor(file, label, &base, &values, &flags)?;
         system.push_str(&self.library_prompt(ops, "tutor")?);
-        let mut tools = tools::tutor_tools(phase, workspace);
+        let options = tools::TutorOptions {
+            workspace,
+            draw,
+            drawing_owed: drawing_owed(ops),
+        };
+        let mut tools = tools::tutor_tools(phase, options);
         if message_send {
             tools.push(tools::message_send());
         }
@@ -1026,7 +1038,7 @@ impl Harness {
                 .question_view_ok(&ops, &state, args)
                 .and_then(|()| self.probe_node_ok(&state, args))
             {
-                Ok(()) => match gate_question(&ops, &state, args) {
+                Ok(()) => match gate_question(&ops, &state, args, offers_draw(offered)) {
                     Exec::Pause => self.question_final(&ops, call, args).await,
                     refused => Ok(refused),
                 },
@@ -1300,8 +1312,37 @@ impl Harness {
         if !answered {
             return Ok(refuse(name, "that question hasn't been answered yet"));
         }
-        if question.get("format").and_then(Value::as_str) == Some("choice") {
-            return Ok(refuse(name, "choice questions are graded by the app"));
+        let format = question.get("format").and_then(Value::as_str);
+        if matches!(format, Some("choice" | "multi")) {
+            return Ok(refuse(
+                name,
+                "choice and multi questions are graded by the app",
+            ));
+        }
+        let Some(parsed) = crate::learner::Verdict::parse(verdict) else {
+            return Ok(refuse(name, "`verdict` must be correct, partial or wrong"));
+        };
+        let mut grade = crate::learner::Grade::committed(parsed);
+        grade.misconception = misconception;
+        if format == Some("draw") {
+            if answered_dont_know(ops, qid) {
+                return Ok(refuse(
+                    name,
+                    "the learner chose \"I don't know\": there is no drawing to grade, and that answer is already recorded",
+                ));
+            }
+            match self.drawing_score(&question, args, parsed) {
+                Ok(score) => {
+                    grade.grader = crate::learner::Grader::Vision;
+                    grade.score = Some(score);
+                }
+                Err(why) => return Ok(refuse(name, why)),
+            }
+        } else if args.get("criteria").is_some_and(|c| !c.is_null()) {
+            return Ok(refuse(
+                name,
+                "only a drawing question is graded by criteria: leave `criteria` out",
+            ));
         }
         // A known section's check was missed: code records it here (§4). The
         // section un-greys and falls back to the normal per-node gate; the
@@ -1315,11 +1356,31 @@ impl Harness {
         // the same question; the log's reader keeps the latest, as the gates
         // do (`replay::record_verdict`).
         if !answered_dont_know(ops, qid) {
-            if let Some(v) = crate::learner::Verdict::parse(verdict) {
-                self.record_outcome(session_id, ops, qid, v, misconception)?;
-            }
+            self.record_outcome(session_id, ops, qid, grade)?;
         }
         Ok(done("Verdict recorded."))
+    }
+
+    /// The gates on a drawing question's verdict
+    /// (`docs/learning-system.md` §16) and the score its marks give. The
+    /// rubric is the one committed in the `question_ask` call, never one the
+    /// verdict call brings; the marks must cover exactly its criteria, and
+    /// the verdict must be the one they give ([`crate::drawing::grade`]).
+    fn drawing_score(
+        &self,
+        question: &Value,
+        args: &Value,
+        verdict: crate::learner::Verdict,
+    ) -> Result<u8, String> {
+        if self.role_vision(ModelRole::Tutor) == Some(false) {
+            return Err(
+                "this model can't see the drawing, so it can't grade it. Tell the learner that the Tutor model has to be one that reads images, and record no verdict until it is"
+                    .into(),
+            );
+        }
+        let rubric = crate::drawing::rubric_from(question)?;
+        let (_, score) = crate::drawing::grade(args, &rubric, verdict)?;
+        Ok(score)
     }
 
     /// Append the learner-model outcome a graded question gives
@@ -1330,8 +1391,7 @@ impl Harness {
         session_id: &str,
         ops: &[Op],
         question_id: &str,
-        verdict: crate::learner::Verdict,
-        misconception: Option<&str>,
+        grade: crate::learner::Grade<'_>,
     ) -> Result<(), Error> {
         let map = match crate::knowledge::load(&self.repo) {
             Ok(map) => map,
@@ -1342,14 +1402,8 @@ impl Harness {
                 return Ok(());
             }
         };
-        if let Some(outcome) = crate::learner::question_outcome(
-            session_id,
-            ops,
-            question_id,
-            verdict,
-            misconception,
-            &map,
-        ) {
+        let outcome = crate::learner::question_outcome(session_id, ops, question_id, grade, &map);
+        if let Some(outcome) = outcome {
             crate::learner::append_outcome(&self.repo, &outcome)?;
         }
         Ok(())
@@ -2758,7 +2812,8 @@ impl Harness {
                 if verdict != crate::learner::Verdict::Correct {
                     self.refute_known_section(session_id, &ops, call_id, &pending.args)?;
                 }
-                self.record_outcome(session_id, &ops, call_id, verdict, None)?;
+                let grade = crate::learner::Grade::committed(verdict);
+                self.record_outcome(session_id, &ops, call_id, grade)?;
             }
         }
         self.tutor_turn(session_id).await
@@ -3501,7 +3556,151 @@ fn probe_questions(ops: &[Op]) -> usize {
     accepted.len()
 }
 
-fn gate_question(ops: &[Op], state: &SessionState, args: &Value) -> Exec {
+/// The formats `question_ask` takes. `draw` is one only while it is offered
+/// (`tools::TutorOptions::draw`).
+fn question_formats(draw: bool) -> &'static [&'static str] {
+    if draw {
+        &["free", "choice", "multi", "draw"]
+    } else {
+        &["free", "choice", "multi"]
+    }
+}
+
+/// Whether the tool list the model was given offers the drawing format. The
+/// gate reads the schema the model read, so the two cannot disagree.
+fn offers_draw(offered: &[ToolSpec]) -> bool {
+    offered
+        .iter()
+        .filter(|t| t.name == "question_ask")
+        .filter_map(|t| t.input_schema.pointer("/properties/format/enum"))
+        .filter_map(Value::as_array)
+        .any(|formats| formats.iter().any(|f| f == "draw"))
+}
+
+/// `a, b or c`.
+fn one_of(words: &[&str]) -> String {
+    match words.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => words.concat(),
+    }
+}
+
+/// The string items of an array argument; `None` when it is absent, not an
+/// array, or holds anything but strings.
+fn string_items<'a>(args: &'a Value, key: &str) -> Option<Vec<&'a str>> {
+    let items = args.get(key)?.as_array()?;
+    items.iter().map(Value::as_str).collect()
+}
+
+/// An argument that is present and not null.
+fn has_arg(args: &Value, key: &str) -> bool {
+    args.get(key).is_some_and(|v| !v.is_null())
+}
+
+/// Why a `choice` question is not in order, or `None`.
+fn choice_problem(args: &Value) -> Option<String> {
+    let options: Vec<&str> = args
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if options.len() < 2 {
+        return Some("a choice question needs at least two `options`".into());
+    }
+    let answer = opt_str(args, "answer").unwrap_or("");
+    if !options.iter().any(|o| same_answer(o, answer)) {
+        return Some("`answer` must be exactly one of `options`".into());
+    }
+    None
+}
+
+/// Why a `multi` question is not in order (§4.12), or `None`: three to six
+/// distinct options, a committed set of right ones that names options, and
+/// at least one wrong option. The app grades the answer against that set.
+fn multi_problem(args: &Value) -> Option<String> {
+    for key in ["view", "check"] {
+        if has_arg(args, key) {
+            return Some(format!(
+                "a multi question takes no `{key}`: the app grades it against `answers`"
+            ));
+        }
+    }
+    let options = string_items(args, "options").unwrap_or_default();
+    if !(3..=6).contains(&options.len()) {
+        return Some("a multi question needs three to six `options`, each a string".into());
+    }
+    for (i, option) in options.iter().enumerate() {
+        if options[..i].iter().any(|o| same_answer(o, option)) {
+            return Some(format!(
+                "two `options` read the same (`{}`): each option is its own statement",
+                clip(option, 80)
+            ));
+        }
+    }
+    let answers = string_items(args, "answers").unwrap_or_default();
+    if answers.is_empty() {
+        return Some(
+            "a multi question commits `answers`: the exact text of every right option, at least one"
+                .into(),
+        );
+    }
+    for (i, answer) in answers.iter().enumerate() {
+        if !options.iter().any(|o| same_answer(o, answer)) {
+            return Some(format!(
+                "`answers`: `{}` is not one of `options`; give the exact text of each right option",
+                clip(answer, 80)
+            ));
+        }
+        if answers[..i].iter().any(|a| same_answer(a, answer)) {
+            return Some(format!("`answers` lists `{}` twice", clip(answer, 80)));
+        }
+    }
+    if answers.len() == options.len() {
+        return Some(
+            "every option is in `answers`: a multi question needs at least one wrong option".into(),
+        );
+    }
+    None
+}
+
+/// Why a `draw` question is not in order (`docs/learning-system.md` §16), or
+/// `None`. The rubric is committed in this call, before any drawing exists:
+/// no rubric, no question.
+fn draw_problem(ops: &[Op], role: &str, args: &Value) -> Option<String> {
+    if !matches!(role, "probe" | "check") {
+        return Some(
+            "a prediction is not graded, so it can't be a drawing question: ask it as `free` (the learner can still send a sketch with a free answer)"
+                .into(),
+        );
+    }
+    for key in ["view", "check", "options", "answers"] {
+        if has_arg(args, key) {
+            return Some(format!(
+                "a draw question takes no `{key}`: it is answered on the scratch pad and judged by its `rubric`"
+            ));
+        }
+    }
+    if let Err(why) = crate::drawing::rubric_from(args) {
+        return Some(why);
+    }
+    if has_arg(args, "figure") {
+        let id = opt_str(args, "figure").unwrap_or("").trim();
+        let drawable = ops.iter().any(|o| {
+            matches!(o, Op::Artifact(a) if a.artifact_id == id && a.fallback_svg.to_ascii_lowercase().contains("<svg"))
+        });
+        if !drawable {
+            return Some(format!(
+                "`figure` `{}` is not a figure of this session that can lie under a drawing (an artifact with an SVG picture); leave `figure` out for a drawing from scratch",
+                clip(id, 80)
+            ));
+        }
+    }
+    None
+}
+
+/// `draw`: the drawing format is offered to the model this turn
+/// ([`offers_draw`]).
+fn gate_question(ops: &[Op], state: &SessionState, args: &Value, draw: bool) -> Exec {
     let name = "question_ask";
     let role = opt_str(args, "role").unwrap_or("");
     let allowed: &[&str] = match state.phase {
@@ -3519,26 +3718,26 @@ fn gate_question(ops: &[Op], state: &SessionState, args: &Value) -> Exec {
             ),
         );
     }
-    if req_str(args, "prompt").is_err() || req_str(args, "answer").is_err() {
+    // A `multi` question commits `answers` (checked with its options);
+    // every other format commits `answer`.
+    let format = opt_str(args, "format").unwrap_or("");
+    let unkeyed = format != "multi" && req_str(args, "answer").is_err();
+    if req_str(args, "prompt").is_err() || unkeyed {
         return refuse(name, "`prompt` and a committed `answer` are required");
     }
-    match opt_str(args, "format") {
-        Some("free") => {}
-        Some("choice") => {
-            let options: Vec<&str> = args
-                .get("options")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            if options.len() < 2 {
-                return refuse(name, "a choice question needs at least two `options`");
-            }
-            let answer = opt_str(args, "answer").unwrap_or("");
-            if !options.iter().any(|o| same_answer(o, answer)) {
-                return refuse(name, "`answer` must be exactly one of `options`");
-            }
+    let problem = match format {
+        "free" => None,
+        "choice" => choice_problem(args),
+        "multi" => multi_problem(args),
+        "draw" if draw => draw_problem(ops, role, args),
+        // A format that is not offered is refused like an unknown one.
+        _ => {
+            let formats = one_of(question_formats(draw));
+            Some(format!("`format` must be {formats}"))
         }
-        _ => return refuse(name, "`format` must be free or choice"),
+    };
+    if let Some(problem) = problem {
+        return refuse(name, problem);
     }
     // A level is what the question demands, not how hard it is (§2). Every
     // probe and check carries one.
@@ -3635,12 +3834,23 @@ fn final_copy_fields(tool: &str, args: &Value) -> Vec<(&'static str, String)> {
     for field in ["prompt", "answer", "explanation"] {
         out.extend(text(args.get(field)).map(|t| (field, t)));
     }
-    if let Some(options) = args.get("options").and_then(Value::as_array) {
+    for field in ["options", "answers"] {
+        if let Some(items) = args.get(field).and_then(Value::as_array) {
+            out.extend(
+                items
+                    .iter()
+                    .filter_map(|o| text(Some(o)))
+                    .map(|t| (field, t)),
+            );
+        }
+    }
+    // The learner reads a drawing's criteria once it is graded.
+    if let Some(rubric) = args.get("rubric").and_then(Value::as_array) {
         out.extend(
-            options
+            rubric
                 .iter()
-                .filter_map(|o| text(Some(o)))
-                .map(|t| ("options", t)),
+                .filter_map(|c| text(c.get("criterion")))
+                .map(|t| ("rubric", t)),
         );
     }
     out.extend(text(args.pointer("/view/task")).map(|t| ("view.task", t)));
@@ -3815,6 +4025,14 @@ fn ungraded_answer(ops: &[Op]) -> Option<&str> {
         .then_some(question.call_id.as_str())
 }
 
+/// The answer that waits for a verdict is a drawing. Its verdict needs
+/// `criteria` whether or not this screen can still take a drawing.
+fn drawing_owed(ops: &[Op]) -> bool {
+    ungraded_answer(ops).is_some_and(|id| {
+        question_calls(ops).any(|t| t.call_id == id && opt_str(&t.args, "format") == Some("draw"))
+    })
+}
+
 /// An earlier question with the same prompt that the learner answered.
 fn answered_same_prompt<'a>(ops: &'a [Op], prompt: &str) -> Option<&'a str> {
     question_calls(ops)
@@ -3825,8 +4043,66 @@ fn answered_same_prompt<'a>(ops: &'a [Op], prompt: &str) -> Option<&'a str> {
         .map(|t| t.call_id.as_str())
 }
 
-/// Build the tool result for a learner's answer. Choice questions are graded
-/// here, by code; "I don't know" carries no confidence and is never wrong.
+/// What a drawing question's answer without a picture is told.
+const DRAW_NEEDS_PICTURE: &str =
+    "draw your answer on the scratch pad and send it with this question, or choose \"I don't know\"";
+
+/// The learner's picks on a `multi` question, as the option texts in option
+/// order: `payload.answers`, at least one, each of them an option.
+fn multi_picks(args: &Value, payload: &Value) -> Result<Vec<String>, Error> {
+    let options = string_items(args, "options").unwrap_or_default();
+    let picks = string_items(payload, "answers").unwrap_or_default();
+    if picks.is_empty() {
+        return Err(Error::Invalid(
+            "select every option that applies, or choose \"I don't know\"".into(),
+        ));
+    }
+    for pick in &picks {
+        if !options.iter().any(|o| same_answer(o, pick)) {
+            return Err(Error::Invalid(format!(
+                "`{}` is not one of the options",
+                clip(pick, 80)
+            )));
+        }
+    }
+    Ok(options
+        .iter()
+        .filter(|o| picks.iter().any(|p| same_answer(p, o)))
+        .map(|o| (*o).to_owned())
+        .collect())
+}
+
+/// Grade a `multi` answer against the committed set (§4.12): every right
+/// option and no wrong one is `correct`; only right options with at least
+/// one missed is `partial`; any wrong option chosen is `wrong`. Returns the
+/// verdict, the right options not chosen and the wrong options chosen.
+fn multi_verdict(args: &Value, chosen: &[String]) -> (&'static str, Vec<String>, Vec<String>) {
+    let options = string_items(args, "options").unwrap_or_default();
+    let committed = string_items(args, "answers").unwrap_or_default();
+    let right = |o: &str| committed.iter().any(|a| same_answer(a, o));
+    let picked = |o: &str| chosen.iter().any(|c| same_answer(c, o));
+    let mut missed = Vec::new();
+    let mut wrongly = Vec::new();
+    for option in options {
+        match (right(option), picked(option)) {
+            (true, false) => missed.push(option.to_owned()),
+            (false, true) => wrongly.push(option.to_owned()),
+            _ => {}
+        }
+    }
+    let verdict = if !wrongly.is_empty() {
+        "wrong"
+    } else if missed.is_empty() {
+        "correct"
+    } else {
+        "partial"
+    };
+    (verdict, missed, wrongly)
+}
+
+/// Build the tool result for a learner's answer. `choice` and `multi`
+/// questions are graded here, by code; a `draw` question needs a picture
+/// with the answer; "I don't know" carries no confidence and is never wrong.
 pub(crate) fn answer_result(
     name: &str,
     call_id: &str,
@@ -3849,7 +4125,19 @@ pub(crate) fn answer_result(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let sketches = crate::attachments::sketches(payload)?;
-    if !dont_know && answer.is_empty() && !sketches.iter().any(|s| s.on == "answer") {
+    let format = args.get("format").and_then(Value::as_str).unwrap_or("");
+    let drawn = sketches.iter().any(|s| s.on == "answer");
+    // A `multi` answer is the options picked; a `draw` answer is a picture
+    // (typed text may ride with it); any other needs text or a drawing.
+    let chosen = if format == "multi" && !dont_know {
+        Some(multi_picks(args, payload)?)
+    } else {
+        None
+    };
+    if !dont_know && format == "draw" && !drawn {
+        return Err(Error::Invalid(DRAW_NEEDS_PICTURE.into()));
+    }
+    if !dont_know && chosen.is_none() && answer.is_empty() && !drawn {
         return Err(Error::Invalid(
             "write an answer, or choose \"I don't know\"".into(),
         ));
@@ -3880,7 +4168,15 @@ pub(crate) fn answer_result(
             out["confidence"] = json!(c.clamp(0.0, 100.0).round() as u8);
         }
     }
-    if args.get("format").and_then(Value::as_str) == Some("choice") && !dont_know {
+    if let Some(chosen) = &chosen {
+        let (verdict, missed, wrongly) = multi_verdict(args, chosen);
+        out["answer"] = json!(chosen.join("; "));
+        out["answers"] = json!(chosen);
+        out["verdict"] = json!(verdict);
+        out["missed"] = json!(missed);
+        out["wronglyChosen"] = json!(wrongly);
+    }
+    if format == "choice" && !dont_know {
         let committed = args.get("answer").and_then(Value::as_str).unwrap_or("");
         let verdict = if same_answer(answer, committed) {
             "correct"
@@ -4285,20 +4581,23 @@ mod tests {
         let measure = SessionState::default();
         let ops: Vec<Op> = Vec::new();
         let probe = json!({"role":"probe","level":"use","format":"free","prompt":"p","answer":"a"});
-        assert!(matches!(gate_question(&ops, &measure, &probe), Exec::Pause));
+        assert!(matches!(
+            gate_question(&ops, &measure, &probe, false),
+            Exec::Pause
+        ));
         let check = json!({"role":"check","level":"use","nodeId":"n","format":"free","prompt":"p","answer":"a"});
         assert!(matches!(
-            gate_question(&ops, &measure, &check),
+            gate_question(&ops, &measure, &check, false),
             Exec::Done { is_error: true, .. }
         ));
         let bad_choice = json!({"role":"probe","level":"use","format":"choice","options":["a","b"],"prompt":"p","answer":"c"});
         assert!(matches!(
-            gate_question(&ops, &measure, &bad_choice),
+            gate_question(&ops, &measure, &bad_choice, false),
             Exec::Done { is_error: true, .. }
         ));
         // A probe without a level is refused, and the error names the levels.
         let unlevelled = json!({"role":"probe","format":"free","prompt":"p","answer":"a"});
-        match gate_question(&ops, &measure, &unlevelled) {
+        match gate_question(&ops, &measure, &unlevelled, false) {
             Exec::Done { content, is_error } => {
                 assert!(is_error);
                 assert!(content.contains("`level`"), "{content}");
@@ -4310,10 +4609,13 @@ mod tests {
         let teach = teach_state();
         let predict =
             json!({"role":"predict","nodeId":"n1","format":"free","prompt":"p","answer":"a"});
-        assert!(matches!(gate_question(&ops, &teach, &predict), Exec::Pause));
+        assert!(matches!(
+            gate_question(&ops, &teach, &predict, false),
+            Exec::Pause
+        ));
         // A check question may not.
         let check = json!({"role":"check","nodeId":"n1","format":"free","prompt":"p","answer":"a"});
-        match gate_question(&ops, &teach, &check) {
+        match gate_question(&ops, &teach, &check, false) {
             Exec::Done { content, is_error } => {
                 assert!(is_error);
                 assert!(content.contains("`level`"), "{content}");
@@ -4515,7 +4817,7 @@ mod tests {
             goal: Some(json!({ "purpose": "curiosity", "startingPoint": "new" })),
             ..Default::default()
         };
-        match gate_question(&[], &new, &probe) {
+        match gate_question(&[], &new, &probe, false) {
             Exec::Done { content, is_error } => {
                 assert!(is_error);
                 assert!(content.contains("starts new"), "{content}");
@@ -4529,11 +4831,11 @@ mod tests {
         };
         // Five probe calls in the log, this one being the fifth.
         assert!(matches!(
-            gate_question(&probe_calls(5), &quick, &probe),
+            gate_question(&probe_calls(5), &quick, &probe, false),
             Exec::Pause
         ));
         // The sixth is refused.
-        match gate_question(&probe_calls(6), &quick, &probe) {
+        match gate_question(&probe_calls(6), &quick, &probe, false) {
             Exec::Done { content, is_error } => {
                 assert!(is_error);
                 assert!(content.contains("at most five"), "{content}");
@@ -4543,7 +4845,7 @@ mod tests {
 
         // The default starting point is unchanged: no limit.
         assert!(matches!(
-            gate_question(&probe_calls(9), &SessionState::default(), &probe),
+            gate_question(&probe_calls(9), &SessionState::default(), &probe, false),
             Exec::Pause
         ));
 
@@ -4563,7 +4865,10 @@ mod tests {
             plugin: None,
             platforms: None,
         }));
-        assert!(matches!(gate_question(&six, &quick, &probe), Exec::Pause));
+        assert!(matches!(
+            gate_question(&six, &quick, &probe, false),
+            Exec::Pause
+        ));
     }
 
     #[test]
@@ -4591,7 +4896,8 @@ mod tests {
                 op("q1", "question_ask", Value::Null, Some(answer)),
             ]
         };
-        let refusal = |ops: &[Op], args: &Value| match gate_question(ops, &teach_state(), args) {
+        let gate = |ops: &[Op], args: &Value| gate_question(ops, &teach_state(), args, false);
+        let refusal = |ops: &[Op], args: &Value| match gate(ops, args) {
             Exec::Done { content, is_error } => {
                 assert!(is_error);
                 content
@@ -4796,5 +5102,191 @@ mod tests {
         ));
         assert!(!hides_prose(&reply("Shown.", narrated()), &with_send));
         assert!(!hides_prose(&reply("", narrated()), &[]));
+    }
+
+    /// The text of a refusal; empty when the gate let the call through.
+    fn refusal_of(exec: Exec) -> String {
+        match exec {
+            Exec::Done { content, is_error } => {
+                assert!(is_error, "{content}");
+                content
+            }
+            Exec::Pause => String::new(),
+        }
+    }
+
+    fn multi(options: Value, answers: Value) -> Value {
+        json!({ "role": "check", "level": "use", "nodeId": "n1", "format": "multi",
+            "prompt": "Which of these hold for a loaded divider?",
+            "options": options, "answers": answers })
+    }
+
+    /// A multi question is graded by code against the committed set. The set
+    /// has to name options and leave one wrong: otherwise ticking everything
+    /// always passes, or no answer can.
+    #[test]
+    fn a_multi_question_needs_distinct_options_a_committed_set_and_a_wrong_option() {
+        let teach = teach_state();
+        let said = |options: Value, answers: Value| {
+            let args = multi(options, answers);
+            refusal_of(gate_question(&[], &teach, &args, false))
+        };
+        let abc = || json!(["A holds", "B holds", "C holds"]);
+        assert_eq!(said(abc(), json!(["A holds", "c  HOLDS"])), "");
+        let why = said(json!(["A", "B"]), json!(["A"]));
+        assert!(why.contains("three to six `options`"), "{why}");
+        let why = said(json!(["A", "B", "a "]), json!(["A"]));
+        assert!(why.contains("read the same"), "{why}");
+        let why = said(abc(), json!([]));
+        assert!(why.contains("commits `answers`"), "{why}");
+        let why = said(abc(), json!(["D holds"]));
+        assert!(why.contains("is not one of `options`"), "{why}");
+        let why = said(abc(), json!(["A holds", "a holds"]));
+        assert!(why.contains("twice"), "{why}");
+        let why = said(abc(), json!(["A holds", "B holds", "C holds"]));
+        assert!(why.contains("at least one wrong option"), "{why}");
+
+        // The app grades it: a script or a view has nothing to check.
+        let mut scripted = multi(abc(), json!(["A holds"]));
+        scripted["check"] = json!({ "language": "python", "code": "print(1)" });
+        let why = refusal_of(gate_question(&[], &teach, &scripted, false));
+        assert!(why.contains("takes no `check`"), "{why}");
+    }
+
+    /// Every right option and no wrong one is correct; a right one missed is
+    /// partial; a wrong one chosen is wrong, whatever else was ticked.
+    #[test]
+    fn a_multi_answer_is_graded_option_by_option_by_code() {
+        let options = json!(["A holds", "B holds", "C holds", "D holds"]);
+        let args = multi(options, json!(["A holds", "C holds"]));
+        let pick = |picks: Value| {
+            let payload = json!({ "answers": picks, "thinking": "t", "confidence": 70 });
+            answer_result("question_ask", "q1", &args, &payload)
+        };
+        let r = pick(json!(["c holds", "A holds"])).unwrap();
+        assert_eq!(r["verdict"], "correct");
+        assert_eq!(r["answers"], json!(["A holds", "C holds"]));
+        assert_eq!(r["answer"], "A holds; C holds");
+        assert_eq!(r["missed"], json!([]));
+        assert_eq!(r["wronglyChosen"], json!([]));
+        assert_eq!(r["confidence"], 70);
+
+        let r = pick(json!(["A holds"])).unwrap();
+        assert_eq!(r["verdict"], "partial", "a right option missed");
+        assert_eq!(r["missed"], json!(["C holds"]));
+
+        let r = pick(json!(["A holds", "C holds", "B holds"])).unwrap();
+        assert_eq!(r["verdict"], "wrong", "a wrong option chosen");
+        assert_eq!(r["wronglyChosen"], json!(["B holds"]));
+        assert_eq!(r["missed"], json!([]));
+
+        // Nothing ticked, or something that is not an option: not an answer.
+        let none = pick(json!([])).unwrap_err().to_string();
+        assert!(none.contains("select every option"), "{none}");
+        let stray = pick(json!(["E holds"])).unwrap_err().to_string();
+        assert!(stray.contains("not one of the options"), "{stray}");
+
+        // "I don't know" is recorded as such: no verdict, no confidence.
+        let payload = json!({ "dontKnow": true, "confidence": 90 });
+        let r = answer_result("question_ask", "q1", &args, &payload).unwrap();
+        assert!(r.get("verdict").is_none() && r.get("confidence").is_none());
+        assert!(r.get("answers").is_none());
+    }
+
+    /// A complete drawing question, with `extra` laid over it.
+    fn draw(extra: Value) -> Value {
+        let mut args = json!({ "role": "check", "level": "use", "nodeId": "n1", "format": "draw",
+            "prompt": "Draw the forces on the block.",
+            "answer": "Weight down, normal force square to the slope.",
+            "rubric": [
+                { "id": "w", "criterion": "The weight points straight down", "essential": true },
+                { "id": "n", "criterion": "The normal force is square to the slope", "essential": false }
+            ] });
+        if let (Some(args), Value::Object(extra)) = (args.as_object_mut(), extra) {
+            args.extend(extra);
+        }
+        args
+    }
+
+    /// An artifact `a1` of the session whose picture is `svg`.
+    fn figure(svg: &str) -> Op {
+        Op::Artifact(crate::sessions::ArtifactOp {
+            op_id: "o1".into(),
+            at: "2026-12-06T10:00:00Z".into(),
+            artifact_id: "a1".into(),
+            plugin_id: "circuit".into(),
+            plugin_version: "1".into(),
+            package_hash: String::new(),
+            tool: "circuit_draw".into(),
+            input: Value::Null,
+            data: Value::Null,
+            fallback_svg: svg.into(),
+            platforms: None,
+        })
+    }
+
+    /// Commit-first: a drawing question without its rubric is refused before
+    /// the learner sees it. Where the format is not offered (no pad on this
+    /// screen, or a model that cannot see) it is an unknown format.
+    #[test]
+    fn a_draw_question_needs_its_rubric_and_exists_only_where_it_is_offered() {
+        let teach = teach_state();
+        let gate = |ops: &[Op], args: &Value, offered: bool| {
+            refusal_of(gate_question(ops, &teach, args, offered))
+        };
+        assert_eq!(gate(&[], &draw(json!({})), true), "");
+        let why = gate(&[], &draw(json!({})), false);
+        assert!(why.contains("must be free, choice or multi"), "{why}");
+        assert!(!why.contains("draw"), "{why}");
+
+        let why = gate(&[], &draw(json!({ "rubric": null })), true);
+        assert!(why.contains("before any drawing exists"), "{why}");
+        let why = gate(&[], &draw(json!({ "answer": " " })), true);
+        assert!(why.contains("committed `answer`"), "{why}");
+        let why = gate(&[], &draw(json!({ "role": "predict" })), true);
+        assert!(why.contains("ask it as `free`"), "{why}");
+        for key in ["options", "answers"] {
+            let mut extra = json!({});
+            extra[key] = json!(["a", "b"]);
+            let why = gate(&[], &draw(extra), true);
+            assert!(why.contains("a draw question takes no"), "{why}");
+        }
+
+        // A figure to draw on must be a picture made in this session.
+        let on_figure = draw(json!({ "figure": "a1" }));
+        let why = gate(&[], &on_figure, true);
+        assert!(why.contains("leave `figure` out"), "{why}");
+        let pictured = [figure("<SVG viewBox='0 0 1 1'/>")];
+        assert_eq!(gate(&pictured, &on_figure, true), "");
+        let blank = [figure("")];
+        let why = gate(&blank, &on_figure, true);
+        assert!(why.contains("leave `figure` out"), "{why}");
+    }
+
+    /// A drawing question is answered by a picture: typed text alone, or a
+    /// sketch beside the reasoning, is not an answer to it. "I don't know"
+    /// needs none.
+    #[test]
+    fn a_draw_answer_needs_a_picture_and_dont_know_needs_none() {
+        let args = draw(json!({}));
+        let sketch = |on: &str| {
+            json!({ "in": on, "attachment": {
+                "kind": "image", "path": "attachments/2026/01ABC.png", "mediaType": "image/png",
+            }})
+        };
+        let typed = json!({ "answer": "weight down", "confidence": 70 });
+        let err = answer_result("question_ask", "q1", &args, &typed).unwrap_err();
+        assert!(err.to_string().contains("draw your answer"), "{err}");
+        let side = json!({ "answer": "", "sketches": [sketch("reasoning")] });
+        assert!(answer_result("question_ask", "q1", &args, &side).is_err());
+
+        let drawn = json!({ "answer": "", "confidence": 50, "sketches": [sketch("answer")] });
+        let r = answer_result("question_ask", "q1", &args, &drawn).unwrap();
+        assert_eq!(r["sketches"][0]["in"], "answer");
+        assert!(r.get("verdict").is_none(), "the tutor grades it");
+
+        let gave_up = json!({ "dontKnow": true });
+        let r = answer_result("question_ask", "q1", &args, &gave_up).unwrap();
+        assert_eq!(r["dontKnow"], true);
     }
 }
