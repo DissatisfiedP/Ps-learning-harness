@@ -125,7 +125,8 @@ impl Harness {
         };
         for plugin in builtins {
             let id = plugin.manifest().id.clone();
-            let needs_consent = !plugin.manifest().permissions.is_empty();
+            let needs_consent = !plugin.manifest().permissions.is_empty()
+                && !super::native::ON_BY_DEFAULT.contains(&id.as_str());
             registry.register(plugin, PluginSource::Builtin, format!("builtin-{id}"));
             if needs_consent && !consented.contains(&id) {
                 registry.disable(&id);

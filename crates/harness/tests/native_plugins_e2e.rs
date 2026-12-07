@@ -67,7 +67,8 @@ fn artifacts(h: &Harness, id: &str) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn builtins_that_declare_permissions_start_off_and_enabling_is_the_recorded_consent() {
+async fn builtins_that_declare_permissions_start_off_but_live_search_and_enabling_is_the_recorded_consent(
+) {
     let script = Arc::new(Script::default());
     let release = Arc::new(Semaphore::new(0));
     let base = serve(Arc::clone(&script), Arc::clone(&release)).await;
@@ -88,8 +89,10 @@ async fn builtins_that_declare_permissions_start_off_and_enabling_is_the_recorde
         assert!(ids.contains(&id), "{id} is a built-in: {ids:?}");
     }
     for p in &natives {
-        // Off until consent exactly when a permission is declared.
-        assert_eq!(p.enabled, p.permissions.is_empty(), "{}: {p:?}", p.id);
+        // Off until consent exactly when a permission is declared, except
+        // live search, which is on from the start.
+        let starts_on = p.permissions.is_empty() || p.id == "live-search";
+        assert_eq!(p.enabled, starts_on, "{}: {p:?}", p.id);
         assert_eq!(p.source, "built-in", "{}", p.id);
         // Running programs needs the local toolchains a phone doesn't have.
         if p.permissions.iter().any(|x| x == "exec") {
@@ -127,6 +130,16 @@ async fn builtins_that_declare_permissions_start_off_and_enabling_is_the_recorde
     let h = reopen(&repo, &config);
     assert!(!info(&h, "cas").enabled);
 
+    // Live search is on with nothing recorded as consent. Turned off, it
+    // stays off across a restart: the learner's choice outranks the default.
+    assert!(!info(&h, "live-search").permissions.is_empty());
+    h.set_plugin_enabled("live-search", false).unwrap();
+    assert!(listed(&settings(&config)["disabledPlugins"], "live-search"));
+    let h = reopen(&repo, &config);
+    assert!(!info(&h, "live-search").enabled, "the default came back");
+    h.set_plugin_enabled("live-search", true).unwrap();
+    assert!(info(&reopen(&repo, &config), "live-search").enabled);
+
     // One without permissions needs no consent: it is on from the start,
     // stays off when switched off, and records nothing as consent.
     h.set_plugin_enabled("code-parse", false).unwrap();
@@ -147,8 +160,9 @@ async fn a_native_is_offered_and_dispatched_once_consented_and_replays() {
     let h = harness(&repo, &config, &base).await;
     let s = &*script;
 
-    // The planner's catalog lists the permission-free built-in and not the
-    // ones still waiting for consent.
+    // The planner's catalog lists the built-ins that are on from the start
+    // (the permission-free one and live search) and not the ones still
+    // waiting for consent.
     let id = session_awaiting_approval(
         &h,
         s,
@@ -160,15 +174,10 @@ async fn a_native_is_offered_and_dispatched_once_consented_and_replays() {
     )
     .await;
     let catalogue = catalog(s);
-    assert!(lists(&catalogue, "code-parse"), "{catalogue}");
-    for gated in [
-        "cas",
-        "repl",
-        "code-runner",
-        "live-search",
-        "image-set",
-        "sandbox",
-    ] {
+    for on in ["code-parse", "live-search"] {
+        assert!(lists(&catalogue, on), "{on} missing: {catalogue}");
+    }
+    for gated in ["cas", "repl", "code-runner", "image-set", "sandbox"] {
         assert!(!lists(&catalogue, gated), "{gated} offered before consent");
     }
 

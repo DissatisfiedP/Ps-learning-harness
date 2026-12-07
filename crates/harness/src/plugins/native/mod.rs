@@ -13,6 +13,7 @@
 //! after installed and folder packages, so a package can't shadow one.
 //! A built-in that declares a permission starts disabled: enabling it in
 //! Settings is the learner's consent (`settings.json` → `enabledPlugins`).
+//! [`ON_BY_DEFAULT`] names the exceptions.
 
 pub mod cas;
 pub mod code_parse;
@@ -31,6 +32,14 @@ use serde_json::Value;
 
 use super::manifest::{self, PluginManifest};
 use super::{Plugin, ToolFuture, ToolOutcome};
+
+/// Built-ins that declare a permission and are on without the learner
+/// enabling them. `live-search` (`net`) is one by the learner's decision
+/// (2026-12-07): the core already reaches the web without asking (the
+/// researcher, `image_search`), so the plugin's consent guarded nothing the
+/// app did not do anyway. Turning one off in Settings still holds
+/// (`disabledPlugins`), and turning it on again shows its permissions.
+pub(crate) const ON_BY_DEFAULT: &[&str] = &["live-search"];
 
 /// What a native plugin may need from the host at construction time.
 #[derive(Clone)]
