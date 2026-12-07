@@ -116,7 +116,11 @@ function typeset(tex, display) {
   if (!window.katex) return { html: escapeHtml(display ? `$$${tex}$$` : `$${tex}$`), exact: false };
   let html;
   try {
-    html = window.katex.renderToString(tex, { displayMode: display, throwOnError: false, trust: false, strict: 'ignore' });
+    // HTML only: the MathML twin doubles the DOM per formula and is the slow
+    // part of layout. The TeX source goes on the root as its accessible name.
+    html = window.katex
+      .renderToString(tex, { displayMode: display, throwOnError: false, trust: false, strict: 'ignore', output: 'html' })
+      .replace('<span class="katex">', `<span class="katex" role="math" aria-label="${escapeHtml(tex)}">`);
   } catch {
     html = escapeHtml(tex);
   }

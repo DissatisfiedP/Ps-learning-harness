@@ -506,6 +506,13 @@ fieldset { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
 .prose img { max-inline-size: 100%; }
 .katex { font-size: 1.1em; }
 .katex-display { overflow-x: auto; overflow-y: hidden; padding-block: 2px; margin: 0 0 1em; }
+/* A long reply full of formulas: blocks scrolled out of view skip layout and
+   paint (`auto` remembers their real height). Not the streaming reply, whose
+   blocks are still changing, and not code/diagram blocks, which measure on render. */
+.entry:not(.streaming) .prose > :is(p, ul, ol, blockquote, table) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 4.5em;
+}
 
 @media (max-width: 599px) {
   .prose { hyphens: auto; }
