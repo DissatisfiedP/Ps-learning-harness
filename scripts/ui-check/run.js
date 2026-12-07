@@ -3217,7 +3217,24 @@ async function practiceDraw() {
   errors = await page.evaluate('window.__errors');
   expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
   await page.close();
-  console.log('practice-draw: a drawing problem says "Answer by drawing" with the way to the scratch pad, the drawing travels as a chip with the answer, and the concluded card shows each criterion with its mark and what the coach saw (the rubric not listed twice, and not before the verdict); a problem on a web image shows it under the statement with its caption, credit and source, lays it under the strokes, sends it in the picture, and keeps it after the verdict and on reopening');
+
+  // An ordinary problem with a web image the coach placed in its statement: the picture is shown with its credit,
+  // and nothing asks for a drawing.
+  page = await openApp('none', { ...PRACTICE, query: `${PRACTICE.query}&practicePicture=1` });
+  await until('the review cue', () => page.evaluate(shown('#review-cue')));
+  await page.evaluate(choose('review-cue-format', 'One at a time'));
+  await page.evaluate(click('practise-due'));
+  await until('the problem', () => page.evaluate(shown(PROBLEM)));
+  const INLINE = `${PROBLEM} .statement .artifact-figure[data-artifact-id="F1"]`;
+  await until('the picture in the statement', () => page.evaluate(`Boolean(${q(INLINE)})`));
+  const shownOnly = await page.evaluate(`({ asks: Boolean(${q(`${PROBLEM} .draw-ask`)}), kicker: ${textOf(`${PROBLEM} .kicker`)}, figures: ${qa(`${PROBLEM} .artifact-figure`)}.length })`);
+  expect(isWebFigure(await page.evaluate(webFigure(INLINE))) && !shownOnly.asks && shownOnly.figures === 1 && !/Drawing/.test(shownOnly.kicker),
+    `a picture in an ordinary problem: ${JSON.stringify(shownOnly)}`);
+  await page.shot('practice-picture');
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('practice-draw: a drawing problem says "Answer by drawing" with the way to the scratch pad, the drawing travels as a chip with the answer, and the concluded card shows each criterion with its mark and what the coach saw (the rubric not listed twice, and not before the verdict); a problem on a web image shows it under the statement with its caption, credit and source, lays it under the strokes, sends it in the picture, and keeps it after the verdict and on reopening; an ordinary problem shows a web image placed in its statement and asks for no drawing');
 }
 
 const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase, 'question-multi': questionMulti, 'question-draw': questionDraw, 'practice-cards': practiceCards, 'practice-draw': practiceDraw };

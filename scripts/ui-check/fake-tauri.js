@@ -1023,16 +1023,20 @@
         : format === 'set' ? Array.from({ length: S.size }, () => addProblem(S)) : [addProblem(S)];
       const drawKind = format === 'stream' ? practiceParams.get('practiceDraw') : null;
       if (drawKind) planned[0].type = 'draw';
+      // `&practicePicture=1`: the coach chose a web image for an ordinary
+      // problem and placed it in the statement; nothing is drawn.
+      const picture = format === 'stream' && practiceParams.get('practicePicture') === '1';
       await turn(S, async () => {
         await pause(400);
-        if (drawKind === 'image') {
-          // The coach searched, looked and showed one image before committing the problem on it.
+        if (drawKind === 'image' || picture) {
+          // The coach searched, looked and showed one image before committing the problem.
           const figure = webImageArtifact('F1');
-          planned[0].figure = figure.artifactId;
+          if (drawKind) planned[0].figure = figure.artifactId;
           S.ops.push(figure);
           emitOp(S, figure);
         }
         for (const p of planned) pose(S, p);
+        if (picture) planned[0].statement += `\n\n![The diagram](artifact:F1)`;
       });
       return summaryOf(S);
     },
