@@ -1398,7 +1398,7 @@ Not built yet:
   - every plugin is a package with `plugin.toml`, Luau modules, JSON Schemas, optional view and fragments (§4.20, `docs/plugins.md`);
   - Luau runs in `mlua` with a sandbox, a 64 MiB cap, a 2 s tool-call interrupt and a 200 ms view-bridge interrupt;
   - views are HTML in a sandboxed iframe with an allow-listed `postMessage` bridge;
-  - native Rust plugins keep the `Plugin` trait for system access: `code-parse`, `live-search`, `image-set`, `code-runner`, `repl`, `cas` and `sandbox` are built in (`plugins/native/`), and a built-in that declares permissions stays disabled until the learner consents in Settings (§4.20).
+  - native Rust plugins keep the `Plugin` trait for system access: `code-parse`, `live-search`, `image-set`, `code-runner`, `repl`, `cas` and `sandbox` are built in (`plugins/native/`), and a built-in that declares permissions stays disabled until the learner consents in Settings (§4.20), except `live-search`, which is on unless the learner turns it off (`docs/plugins.md` §12).
 
 ---
 

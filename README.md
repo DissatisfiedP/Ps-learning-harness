@@ -106,7 +106,8 @@ need WebKitGTK 4.1 (~840 MB with its dependencies, from cache.nixos.org).
 - A session that used a desktop-only plugin opens read-only on a phone until you choose
   "Continue here anyway". Sessions made by an older tutor open read-only.
 - A built-in plugin that needs a permission stays off until you allow it: in Settings, or when
-  the tutor or the plan asks for it.
+  the tutor or the plan asks for it. Live search (web pages and images while teaching) is the
+  exception: it is on unless you turn it off.
 - Course and exam goals never get hunts. Calibration appears only after 20 graded answers.
 - The `sandbox` labs need Podman or Docker; `code-runner` and `repl` need the language's
   toolchain on `PATH`.
