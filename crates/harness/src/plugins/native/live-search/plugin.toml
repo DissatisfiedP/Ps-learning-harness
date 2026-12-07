@@ -5,7 +5,7 @@ id = "live-search"
 version = "0.1.0"
 api = 1
 title = "Live web and image search"
-description = "Lets the tutor search the web, fetch pages and find captioned images while teaching."
+description = "Lets the tutor search the web, fetch pages and find captioned images while teaching, and the practice coach find captioned images."
 license = "MIT"
 platforms = ["desktop", "mobile"]
 permissions = ["net"]
@@ -30,10 +30,11 @@ entry = "fetch"
 [[tool]]
 name = "live_search_images"
 description = "Search images; returns each image's caption, source page and credit as text, plus one figure of the images (with numbered captions) to place for the learner."
-agents = ["tutor"]
+agents = ["tutor", "practice"]
 input = "schemas/live_search_images.json"
 entry = "images"
 artifact = true
 
 [prompts]
 tutor = "prompts/tutor.md"
+practice = "prompts/practice.md"

@@ -1452,3 +1452,40 @@ async fn the_coach_commits_a_drawing_problem_on_a_web_image_and_a_restart_loses_
         r.script.unexpected.lock().unwrap()
     );
 }
+
+/// The coach can show the learner a web image in any practice session but a
+/// card deck, drawing or not: the live-search plugin's image search, and
+/// that tool alone. Turning the plugin off takes it away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_coach_has_the_plugins_image_search_outside_a_deck() {
+    const FRAGMENT: &str = "## Images from the web";
+    let has = |request: &Value| {
+        let names = tool_names(request);
+        for tutor_only in ["live_search_web", "live_search_fetch"] {
+            assert!(!names.contains(&tutor_only.to_owned()), "{tutor_only}");
+        }
+        let offered = names.contains(&"live_search_images".to_owned());
+        assert_eq!(offered, system(request).contains(FRAGMENT));
+        offered
+    };
+    // No pad and a model of unknown vision: no drawing is on offer.
+    for (format, size, expected) in [
+        ("stream", None, true),
+        ("set", Some(2), true),
+        ("cards", Some(5), false),
+    ] {
+        let r = rig(&format!("formats-coach-images-{format}"), None, false).await;
+        let request = first_coach_request(&r, format, size).await;
+        assert!(!coach_draws_or_is_deck(&request, format));
+        assert_eq!(has(&request), expected, "{format}");
+    }
+    let r = rig("formats-coach-images-off", None, false).await;
+    r.h.set_plugin_enabled("live-search", false).unwrap();
+    assert!(!has(&first_coach_request(&r, "stream", None).await));
+}
+
+/// Whether a drawing is on offer in this coach request; a deck has no
+/// problem tools to ask.
+fn coach_draws_or_is_deck(request: &Value, format: &str) -> bool {
+    format != "cards" && coach_draws(request)
+}
