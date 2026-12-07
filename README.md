@@ -22,9 +22,13 @@ by API key or subscription sign-in. Everything it records is plain text files th
 4. **Practice.** A coach writes fresh problems for the ideas you choose or that are due. It
    commits a worked solution before posing a problem, does not name the idea being tested,
    gives hints one rung at a time, and retests a miss in a new form. Problems come one at a
-   time, as a set, or as a timed exam paper.
+   time, as a set, or as a timed exam paper. Where the model reads images and the screen has a
+   scratch pad, the tutor and the coach can also ask for an answer as a drawing and mark it
+   against criteria fixed beforehand.
 5. **Review.** Each idea has a memory state (FSRS) computed from your answers. When recall is
-   likely to have faded, Home offers it for practice as a new problem, not a repeated card.
+   likely to have faded, Home offers it for practice: as a new problem, or in a quick deck of
+   cards that are written fresh each time, typed, and never self-graded. Memory state is kept
+   per idea, not per card.
 
 Around that loop:
 

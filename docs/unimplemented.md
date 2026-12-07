@@ -54,6 +54,14 @@ built, except the items below. What remains is mostly **proof**, not code.
   through yt-dlp, on one Linux machine on one day; yt-dlp was run from the module's functions, and inside a whole
   `video_watch` only a stand-in program has run. No model has used `video_watch`, so whether it is kept for
   questions the picture answers is unknown.
+- **The new question formats have met scripted models only** (`docs/learning-system.md` §16, added 2026-12-06).
+  No real vision model has graded a real drawing through `draw`: how often its marks are right is unmeasured,
+  and the benchmark figures quoted in §16 are other people's tasks and models. No real model has written a card
+  deck or judged a card answer, so how often a back is wrong, a front gives its answer away in other words, or a
+  correct answer in other words is refused is unknown. No real model has written `multi` options. The rule for
+  "this screen has a pad that can be drawn on" (not a touch screen without a fine pointer, unless a pen was seen
+  or finger drawing is switched on) ran in Chromium only, with the phone and the touch-only tablet emulated; what
+  WKWebView, WebKitGTK and the Android WebView report for a pen or a touch-only tablet is unverified.
 
 ## 2. Designed, not built
 

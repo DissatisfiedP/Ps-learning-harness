@@ -388,7 +388,7 @@ Rebuilding from the log means any change to the model or its parameters applies 
 - **The log.** `<repo>/practice/outcomes.jsonl`, one `Outcome` (§5) per line, append-only; every line carries a unique `opId` and an ISO `at`, so sync's op-log union merges it with no registration (`sync::union_jsonl`, dedupe by `opId`, order by `(at, opId)`). A reader skips and counts lines that don't parse. `append_outcome` refuses an outcome that breaks the schema (no targets, cue distance above 3, confidence above 100 or present on a `dontknow`, a hint rung above 5, a misconception without the `structural` class).
 - **Derivation.** `LearnerModel` is rebuilt from the whole log on every read and nothing derived is stored, so a change to the model or its parameters applies to all past evidence. FSRS-6 with its default parameters, written in about 150 lines and checked against the reference values of `fsrs-rs` (state after a six-review sequence, intervals at ten retention targets, the forgetting curve); the `fsrs` crate was not used because it pulls in a tensor library. Targets are folded through the graph's `sameAs` aliases. The verdict → rating table is the one in §4.13; "fast" for an Easy rating is `durationSec` ≤ 45 s for a teaching check or prediction and ≤ 90 s for a practice problem **[inference]**.
 - **Layers and misconceptions.** A layer is shown by a `correct` outcome that wasn't rated Again; a composition success also shows recall for its components; a shown layer stays shown (forgetting is FSRS's job). A misconception note keeps its date and session and stays open until a later Good or Easy success on the node resolves it.
-- **Where evidence comes from today.** Every graded teaching question: code-graded choice answers and "I don't know" when the learner sends them, and the tutor's `verdict_record` for free answers (once per question; a repeated verdict replaces the earlier one in the session's checks but not in the log). The question's plan node is mapped to a graph node (`graphNode`, else the same id, else a unique title match); a question that measures no graph node (a `predict`, or an idea the graph doesn't hold yet) records nothing. Practice sessions will add `stream`, `set` and `exam` outcomes through the same `append_outcome`.
+- **Where evidence comes from today.** Every graded teaching question: code-graded `choice` and `multi` answers and "I don't know" when the learner sends them, and the tutor's `verdict_record` for free answers and drawings (once per question; a repeated verdict replaces the earlier one in the session's checks but not in the log). The question's plan node is mapped to a graph node (`graphNode`, else the same id, else a unique title match); a question that measures no graph node (a `predict`, or an idea the graph doesn't hold yet) records nothing. Practice sessions add `stream`, `set`, `exam` and `cards` outcomes through the same `append_outcome`. A drawing whose criteria were marked is recorded with `grader: "vision"` and a `score`; only `stream`, `set` and `exam` outcomes make an idea `practised` (§4.13).
 - **Readers.** The pinned `## Learner state`, `graph_search` and `graph_read` tag each node with its record (` · held (R 0.97; shown recall)`, `due for review`, `not yet recalled`, plus an open misconception), so the measuring tutor skips held strands and the planner treats held nodes as held and plans a repair for a misconception (`tutor/phases/measure.md`, `planner/base.md`). `Harness::review_queue` (Tauri `review_queue`) orders nodes below the 0.9 retention target by load-bearing dependents, then lowest R, as §4.13 says. `Harness::learner_nodes` (Tauri `learner_nodes`) feeds the memory lines on the Map's node card. Proven end to end in `tests/learner_e2e.rs`; the review queue has no UI yet (it waits for practice, which schedules from it).
 
 ### 4.9 Mode routing
@@ -572,6 +572,7 @@ Practice formats:
 - **stream:** one at a time, hint ladder, retests at the end;
 - **set:** N problems, answer all, then grade;
 - **exam sim:** timed, no hints, past-paper style, graded at the end.
+- **cards (added 2026-12-06):** a deck of 5 to 20 cue-and-answer cards, typed, one at a time; no hints, no disguise, no checker job (§4.12, §4.13).
 
 | Alternative | For | Against |
 |---|---|---|
@@ -586,7 +587,10 @@ Practice formats:
 
 **Chosen:**
 - free recall by default;
-- multiple choice only for discrimination and quick mobile review;
+- multiple choice only for discrimination, and only in teaching: one right option (`choice`), or several with each option judged on its own (`multi`);
+- quick review on a phone is a card deck in Practice (a cue, a short typed answer), not multiple choice (revised 2026-12-06, below);
+- an answer that is a picture is drawn on the scratch pad and judged against a committed rubric by a model that sees images, only where the model and the screen allow it;
+- the tutor and the coach do not share one set of formats (table below);
 - the grader picked per kind (table in §4.9);
 - the answer key or rubric always committed before the learner's work is seen.
 
@@ -595,7 +599,8 @@ Grader order of preference (most objective first):
 2. labels;
 3. committed answer (+ CAS);
 4. rubric + anchors / comparative judgment;
-5. LLM free judgment (last resort, flagged as such in the UI).
+5. a committed rubric applied to a drawing by a model that sees images (`vision`). The rubric is as fixed as in 4; what the model reads off a sketch is not measured here, so it ranks below a rubric applied to text;
+6. LLM free judgment (last resort, flagged as such in the UI).
 
 | Alternative | For | Against |
 |---|---|---|
@@ -608,6 +613,58 @@ Grader order of preference (most objective first):
 Multiple-choice construction rule (kept from LH, own words): write the correct option first, then mutate it into each distractor so all options share skeleton, length and register; each distractor is the answer a specific misconception would give.
 
 **Built (2026-11-14).** Practice problems are graded by the coach against the committed key or rubric; code gates the conclusion (a learner attempt first, the hints the learner asked for reported, every miss classed, a structural miss with its misconception) and writes the `learner::Outcome` itself. Graders recorded: `committed` (answer key) and `rubric` (design and open answers).
+
+**Revised (2026-12-06): formats per agent.** The reasoning, the evidence, the limits and the sources are in `docs/learning-system.md` §16; this is the record of what was decided. A format can suit practice and not teaching, or the reverse, because the two agents want different things from a question. The tutor's check has to show that an idea just taught took, so it needs the idea used in a new case. The coach's problem has to make a held idea come to mind unprompted and stay retrievable, so it withholds the cue and comes back at spaced intervals.
+
+| Format | Trains | Tutor | Coach | Grader | Decision and reason |
+|---|---|---|---|---|---|
+| Free recall: a short or worked answer | Recall; use in a new case | Yes, the default | Yes: every problem | `committed` (+ script) | Unchanged. With feedback, a short-answer test beat a multiple-choice test and rereading (Kang et al. 2007) |
+| Multiple choice, one right option (`choice`) | Telling look-alikes apart | Yes | No | `committed`, by code | Unchanged for the tutor. Reading lures can teach them as facts (Roediger & Marsh 2005), so it stays limited to discrimination. The coach has none: a list of options names the candidate ideas, which is the cue practice withholds **[inference]**; in practice, discrimination is trained by problems that do not need the target (§4.11 step 8) |
+| Multiple response, each option judged (`multi`) | The same, option by option | Yes, new | No | `committed`, by code | Built. Nearly half of the students who picked the right option of a multiple-choice question held a wrong view of another option; judging each option shows it (Couch et al. 2018). With four options, a blind guess passes one time in sixteen instead of one in four |
+| Confidence-weighted scoring | Calibration | Not a format | Not a format | — | Every graded answer already carries one of five confidence levels, used for calibration feedback and the Easy rating (§4.13). Errors made with high confidence are the ones most often corrected after feedback (Butterfield & Metcalfe 2001), and every answer here gets feedback. No score penalty is added: a verdict is not a mark |
+| Answer until correct | — | No | No | — | Not built. It beat a test with no feedback (Epstein et al. 2002); here every answer gets the verdict and an explanation. A second pick among fewer options is elimination, and a miss is followed by a fresh question in a new case |
+| Card deck (`cards`): a cue, a short typed answer, spaced by FSRS | Keeping what an idea states retrievable | No | Yes, new | `committed`: matched by code, the rest judged by the coach against the committed back | Built, table below. Fact questions improved fact tests and not higher-order tests (Agarwal 2019), so a card is not evidence that an idea just taught took, and the tutor gets none. Spaced relearning of recalled items had large effects on retention months later (Rawson & Dunlosky 2011), which is the coach's job |
+| Cloze deletion | Recall of a word in its sentence | No | No separate format | — | Not built. Fill-in-the-blank practice helped only the repeated items, not related ones; open recall transferred (Hinze & Wiley 2011). A card whose front is a sentence with a gap is a card |
+| True/false with justification | — | No | No | — | Not built. A bare true/false item is passed half the time by guessing. The justification is what would be graded, and that is an `explain` check; judging statements by code is `multi`. Carefully built true/false items did help recall (Brabec et al. 2021), which `multi` keeps |
+| Ordering steps | The order of a procedure, recognised | No | No | — | Not built. The evidence is from programming: ordering code blocks took less time than writing the code for the same learning (Ericson et al. 2017). For code the harness grades by running tests (grader 1). For other procedures no study was found **[inference]**, and the procedure mode's partly finished task already asks for the steps to be produced |
+| Matching pairs | — | No | No | — | Not built. No study of matching as a learning format was found **[inference]**. It is multiple choice with a shared option list, where the last pairs fall out by elimination |
+| Error-spotting in a worked solution | `analyze` | Yes, late in a section (exists: procedure mode, the solo `analyze` case) | Yes (`critique`, exists) | `committed` flaw | Unchanged. Mixed correct and incorrect solutions helped learners with good prior knowledge and hurt those without (Große & Renkl 2007), so it is a practice type, and in teaching it comes after correct examples |
+| Faded worked example | A procedure | Yes (procedure mode, exists) | No | `committed` | Unchanged. Guidance that helps a novice stops helping, and can hurt, once the learner is experienced (Kalyuga et al. 2003); the coach's learner holds the idea |
+| Self-explanation prompt | Understanding | Yes (the reasoning field, `explain` checks; exists) | No new format | The tutor, against the committed answer | Unchanged (g = 0.55, Bisra et al. 2018) |
+| Teach-back | — | No | No | — | Not built as a format. Teaching without notes helped as much as retrieval practice and teaching from notes did not (Koh et al. 2018): the benefit is the recall, which an `explain` check already asks for |
+| Numeric answer with tolerance and units | — | No | No | — | Not built. The tutor and the coach already judge a number against a committed value that a script verified. A comparison by code would mark right answers wrong in equivalent forms (a fraction, a decimal comma, a unit prefix) unless a units layer is built, and it saves no model call because the agent's turn follows the answer either way **[inference]** |
+| Label the diagram | Naming parts in place | By drawing on a figure (`draw`); photographs through the `image-set` plugin (`labels`) | By drawing | `vision` / `labels` | No separate format |
+| Derivation or proof with a rubric | Composition | Yes (an open check with criteria and anchors, exists) | Yes (`rubric`, exists) | `rubric` | Unchanged |
+| Drawing (`draw`) | Building the picture: which parts, where, which direction, what shape | Yes, new: from scratch or on a figure the tutor made | Yes, new: one-at-a-time problems only, from scratch | `vision` | Built, table below. Not in a set or an exam paper: there the grading happens once, at the end, with no exchange in which a misread drawing can be caught |
+
+How a card is graded. Self-grading was rejected above and stays rejected:
+
+| Alternative | For | Against |
+|---|---|---|
+| The learner grades their own answer after the reveal (Anki) | No model call; fast | Students who judged their own typed definitions too generously stopped early and retained less (Dunlosky & Rawson 2012); dropping cards one believes known lowered learning (Kornell & Bjork 2008). An inflated grade lengthens the FSRS interval |
+| Recall in the head, then reveal | Fastest | Typed recall of definitions beat recall in the head (pooled d = 0.43, Tauber et al. 2018); nothing is there to grade |
+| Multiple-choice cards | A tap; graded by code | Recognition, and the lures are read on every review (Roediger & Marsh 2005) |
+| The coach judges every typed answer | Any wording is handled | A model call per card, or one long batch, for answers that mostly match the key word for word **[inference]** |
+| Match by code; a mismatch is wrong | No model call | A right answer in other words is marked wrong, which shortens intervals as falsely as an inflated grade lengthens them |
+| **Typed answer; a match by code is `correct`; every other answer is judged once, at the end of the deck, by the coach against the committed back** (chosen) | Overt recall; one or two model calls per deck; code can only confirm, never fail an answer | The verdict on an unmatched answer waits for the end of the deck. Card recall is not transfer (Pan & Rickard 2018), so a card outcome never makes an idea count as practised (§4.13) |
+
+How a drawing is graded:
+
+| Alternative | For | Against |
+|---|---|---|
+| Not graded: a sketch rides with an answer (as before) | Exists | Nothing asks for a drawing, no rubric is committed, and no outcome says the picture was judged |
+| The learner compares their drawing with a reference | Comparison with a provided picture is a studied form of drawing guidance (Fiorella & Zhang 2018) | Self-grading |
+| Compare strokes with a reference by code | Objective | Valid drawings differ in layout and orientation from any reference (Su et al. 2026); a recogniser per kind of diagram |
+| A separate grading job that sees only the rubric and the picture | Cannot be swayed by the conversation | One more model call per drawing; the agent has to look at the drawing anyway to respond to it. Whether it grades more accurately is unmeasured **[inference]** |
+| **The agent commits the rubric with the question, marks each criterion from the picture, and code derives the verdict from the marks** (chosen) | Commit-first as for a text rubric; no extra call; the learner sees each mark and what the model says it saw | What a model reads off a sketch is unmeasured here. On a public benchmark the best model agreed with expert labels on 78% of hand-drawn answers and non-expert people on 83% (Su et al. 2026). Recorded under its own grader, `vision`, so the learner model can discount it later without a migration (§4.8) |
+
+**Built (2026-12-06).** The three new formats, in `crates/harness`:
+- **`multi`** (`tools.rs::question_ask`, `agent.rs::gate_question`, `answer_result`): three to six distinct options, a committed `answers` set with at least one right and one wrong option; graded by code when the answer arrives (exact set `correct`, a subset `partial`, any wrong option `wrong`), the result naming `missed` and `wronglyChosen`. `verdict_record` is refused for it. Layer `discrimination`.
+- **`draw`** (`drawing.rs`, shared by both agents). The tutor's `question_ask { format: "draw", rubric, figure? }` is for `probe` and `check`; the coach's `problem_commit { type: "draw", rubric }` exists in a one-at-a-time session only. Both are refused without a rubric of two to six criteria with an essential one. The tutor's answer must carry a picture (`in: "answer"`); the coach may conclude as correct, partial or wrong only after a submission that carried an image (`Attempt.drawn`). `verdict_record` and `problem_conclude` take `criteria`, which must mark exactly the committed ids; code derives the verdict and refuses another. The outcome has `grader: vision` and `score`. A drawing given up on was never read: the tutor's "I don't know" is recorded as `committed`, the coach's `dontknow` or `dismissed` as `rubric`, both without a score.
+- **The gate** is `Harness::draw_available()`: the UI reported a pad (`set_scratch_pad`; false until it does) and `role_vision(Tutor) != Some(false)`. It is read at every compose (`compose_tutor`, `compose_coach`); when it is false the `draw` value, the `rubric` and `figure` properties and the `{{#draw}}` prompt blocks are absent. The gates that run a call read the offer from the tool list the model was sent, so a schema and its gate cannot disagree. `criteria` follows the same gate with one addition: it is also in the schema while a drawing waits for its verdict (the tutor's latest ungraded answer is a `draw` question; the coach's open problem is a `draw` problem), because the gate can close after the drawing is sent (the window shrank, the session was opened on a phone) and the verdict cannot be recorded without it. The prompt block is absent in that state; the tool's own description carries the rule.
+- **The card deck** (`practice/cards.rs`, `scheduler::plan_cards`): `start_practice(.., "cards", size)`; the coach has `cards_commit` and `cards_grade` and no `problem_commit` / `problem_conclude`. `cards_commit` is checked as a whole (one card per planned idea, front up to 300 characters, back up to 200, at most six accepted variants, a back of four characters or more not inside its front, no false start) and poses every card with no checker job. `practice_card_answer` locks the answer as an attempt and runs no model: a match with the back or a variant concludes `correct`, "I don't know" concludes `dontknow`, anything else stays open. The match ignores case, runs of spaces, sentence punctuation at the end (`. , ; : ?`) and one pair of quotes around the whole answer, and nothing else: a sign, a percent sign or a prime changes an answer. After the last card the unmatched answers go to the coach in one private message and it judges them in one `cards_grade` call. The view gives a card's back only once the card has an attempt; the deck's tool calls and the grading request never reach the UI.
+- **Old data.** `Outcome.score`, `Attempt.drawn`, `Conclusion.criteria` and `Conclusion.score` default when absent. An older build skips an outcome line with `format: "cards"` or `grader: "vision"` and a session op with `type: "card"` or `"draw"`, as it skips any line it cannot parse; the evidence is read again once that device is updated.
+- **Proof.** `tests/formats_e2e.rs` runs each format against a scripted model: what each agent is offered in the four states of the gate, the commit-first refusals, the picture in the grading request, the outcomes, and a deck whose matched answers cost no model call. Unit tests cover the rubric and mark rules, the card match, deck validation, the scheduler's deck and the view. No real model has graded a real drawing or written a real deck (`docs/unimplemented.md` §1).
 
 ### 4.13 Scheduling
 
@@ -642,6 +699,15 @@ Mapping a verdict to an FSRS rating:
 **Built (2026-11-14).** Every concluded practice problem appends its outcome with the rating inputs (verdict, hint rung, confidence, duration from pose to the last submission, 0 in a set) and updates every target. The next target comes from the scheduler (class order: open misconception, due, weak, undemonstrated layer, new; load-bearing first, then lowest R; a target waits a turn after use and two misses in a row park it). The retest list (misses, R3+ hints, dismissed) is kept by `practice::state`; each original is retested once, on a fresh surface, when the learner ends the session.
 
 **Changed (2026-11-24).** A node whose only evidence is teaching checks is `unpractised` (`NodeState.practised` is false until a `stream`, `set` or `exam` outcome steps it), and the scheduler's class order is now open misconception, due, unpractised, weak, undemonstrated layer, new, review. On phones the same queue drives optional practice reminders (`harness::reminders`, `crates/app/src/reminders.rs`; `docs/learning-system.md` §13.4).
+
+**Revised (2026-12-06): a card deck is a second kind of review, on the same FSRS state.** "Reviews are fresh practice problems, not repeated cards" stays the rule for transfer. A card deck (§4.12) is added for what a problem is a costly way to maintain: the bare recall of what an idea states. There is no second scheduler and no stored deck:
+- the deck's ideas come from the same per-node classes as a problem's target (open misconception, due, unpractised, weak, undemonstrated layer, new, review; load-bearing first, then lowest R), each idea once, perceptual ideas left out;
+- the coach writes the cards fresh for each deck, so a card is not a stored item with its own memory state; FSRS state stays per node;
+- each card appends one outcome (`format: "cards"`, layer `recall`, cue distance 0) and steps its node by the table above. A card carries no confidence and no hints, so its rating is Good, Hard (partial) or Again. This is the case the FSRS parameters were fitted on;
+- a card outcome never sets `practised` and shows only the `recall` layer. An idea recalled on a card is still `unpractised` until a problem has needed it, so the scheduler keeps offering it for a problem; what a card success does change is that the idea is no longer `due` **[inference: the interval FSRS gives after card recall says when the statement will fade, not when the idea stops coming to mind in a new situation; the `unpractised` and layer classes are what bring it back for that]**;
+- a missed card is not drilled again in the same deck. It is rated Again, so the idea is due at once. Recalling each item three times in the first session (Rawson & Dunlosky 2011) is not built: a retyped answer that differs in wording could only be graded by another model call or by the learner.
+
+**Built (2026-12-06).** `scheduler::plan_cards` ranks with the same key as `choose_target` (`rank`), takes each idea once and leaves out `perceptual` nodes; a pool smaller than the deck gives a shorter deck. `learner::Format::Cards` steps FSRS through the unchanged `rating`; `NodeState.practised` is still set by `stream`, `set` and `exam` only (`learner.rs`, test `a_card_steps_memory_and_shows_recall_but_is_not_practice`). A card's `durationSec` is 0, as in a set. Ending a deck early is allowed: unanswered cards get no outcome.
 
 ### 4.14 Planning and exam mode
 
@@ -1154,14 +1220,15 @@ interface Outcome {                        // one line of practice/outcomes.json
   opId: Id; at: Iso; sessionId: Id; problemId: Id;
   targets: Id[]; hosts: Id[];
   layer: "recall" | "discrimination" | "composition";
-  format: "stream" | "set" | "exam" | "check" | "predict";
+  format: "stream" | "set" | "exam" | "cards" | "check" | "predict";
   cueDistance?: 0 | 1 | 2 | 3;
   verdict: "correct" | "partial" | "wrong" | "dontknow" | "dismissed";
   confidence?: number;                     // 0–100, absent for dontknow
   hintRung: 0 | 1 | 2 | 3 | 4 | 5 | null;  // highest rung used
   missClass?: "cue" | "discrimination" | "execution" | "careless" | "structural";
   misconception?: string;                  // short note when structural
-  grader: "environment" | "labels" | "committed" | "rubric" | "free";
+  grader: "environment" | "labels" | "committed" | "rubric" | "vision" | "free";
+  score?: number;                          // 0–100: the share of a drawing's criteria met
   durationSec: number;
 }
 
