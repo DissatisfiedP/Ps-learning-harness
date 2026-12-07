@@ -78,7 +78,7 @@ async fn the_tutor_has_a_video_watched_in_the_background_only_with_a_key_and_a_r
     assert!(tool_names(offered).contains(&"video_watch".to_owned()));
     assert!(offered
         .to_string()
-        .contains("Having a video watched, rarely"));
+        .contains("### Having a video watched"));
     let answers = results(&h, &id, "video_watch");
     assert_eq!(answers.len(), 2, "{answers:?}");
     assert!(
@@ -257,5 +257,9 @@ async fn the_planner_may_have_a_video_watched_and_the_teaching_tutor_may_not() {
     assert!(teaching.to_string().contains("# Current phase: teach"));
     assert!(!has_tool(&teaching));
     assert!(!teaching.to_string().contains("Having a video watched"));
+    // It is still told what the researcher can do with a video.
+    assert!(teaching
+        .to_string()
+        .contains("It can also have a video model watch the picture"));
     assert!(script.unexpected.lock().unwrap().is_empty());
 }

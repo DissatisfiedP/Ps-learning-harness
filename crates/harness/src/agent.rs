@@ -424,13 +424,15 @@ impl Harness {
         if message_send {
             flags.insert("message_send".to_owned());
         }
-        // With a TwelveLabs key set, the tutor may have a video watched for
-        // what it shows (`video.rs`) while it measures: the part of a
+        // With a TwelveLabs key set, the researcher can have a video watched
+        // for what it shows (`video.rs`), and the tutor is told so in every
+        // phase. The tutor itself may only while it measures: the part of a
         // session, with planning, where the topic is still being worked out.
-        let video = phase == Phase::Measure && self.video_on();
-        if video {
+        let video_key = self.video_on();
+        if video_key {
             flags.insert("video".to_owned());
         }
+        let video = phase == Phase::Measure && video_key;
         let workspace = lock(&self.workspaces).get(session_id).is_some();
         if workspace {
             flags.insert("workspace".to_owned());

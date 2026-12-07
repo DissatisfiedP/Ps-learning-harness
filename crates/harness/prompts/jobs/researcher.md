@@ -23,7 +23,7 @@ Required: `kind: "scope"`, `summary`, `strands`.
 
 Input: the goal record, or (when the tutor or planner asks mid-session) a narrower area plus the question that raised it. Your brief is used to choose what to probe and to plan the route, so answer the question a careful teacher asks before meeting a student: *what does reaching this goal depend on, and where do people usually go wrong?*
 
-1. **Read the learner's material first,** if any: syllabus, course page, past papers, notes. It defines scope and conventions and outranks general sources on both.
+1. **Read the learner's material first,** if any: syllabus, course page, past papers, notes. It defines scope and conventions and outranks general sources on both. A video, channel or creator the task names is material too: find their videos on this goal with `video_search` and read those before any others.
 2. **Strands.** List what the goal depends on. For each strand give its name, why the goal needs it, its prerequisites, and its kind:
    - `mechanism`: derivable or causal;
    - `fact`: arbitrary, has to be remembered;
@@ -54,10 +54,10 @@ Input: the goal record, or (when the tutor or planner asks mid-session) a narrow
    **Videos.** Where a strand is easier to see than to read (a demonstration, a technique shown by hand, a derivation drawn step by step), find one or two videos with `video_search` and list each as a `reference` venue:
    - read it first: `page_fetch` on its link returns what is said, tagged by time. A title, a channel or a view count doesn't show that a video is right;
    - `name`: the title, the channel and the part worth watching, e.g. "Negative Feedback in Op-Amps (All About Circuits), 0:40–2:30"; `url`: the link at that start (`&t=40s`);
-   - `note`: what that part explains, and anything in it that is wrong or dated. You read the words, not the picture: when the value is in what is shown, say that you couldn't check it;
+   - `note`: what that part explains, and anything in it that is wrong or dated. `page_fetch` gives you the words, not the picture: when the value is in what is shown and no video model watched it, say that you couldn't check it;
    - leave out a video with no captions, and one whose automatic captions are too garbled to judge.
 
-   Up to four videos in a brief; none for a field that lives in text.
+   Up to four videos in a brief; none for a field that lives in text. A goal learned mostly by watching (a technique done by hand, drawing, an instrument, a sport, a program's interface) is the other end: videos are its main material, so look for one on every strand that is shown rather than said, the creators the learner named first, and list the best four.
 {{/field_guide}}
 
 ```
@@ -116,6 +116,8 @@ A video ranks as its maker does: a university lecture with 2, an unknown channel
 ## Having a video watched
 
 `video_watch` has a video model watch a YouTube video or a video file and answer one question. It is for the picture only: a demonstration, a technique done by hand, what is drawn or shown and never said. `page_fetch` gives you what is said, free and exact. So read the captions first, and call `video_watch` only when your question is still open and the picture is what would settle it. Checking that a video you list in the field guide shows what its `note` claims is such a case. Finding out what a lecturer said is not.
+
+On a goal learned mostly by watching, the picture is what you are judging, so a watch is the usual step there and not the exception. Choose the two videos that matter most from their captions, have the part you would list watched, and write each `note` from what the video model saw.
 
 Say in `visualNeed` what you need from the picture (a call without it is refused), give `from` and `to` when the captions tell you where to look, and ask one specific question. Each call downloads the video, spends the learner's TwelveLabs minutes and takes minutes.
 
