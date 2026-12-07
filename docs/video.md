@@ -22,7 +22,8 @@ What it is not:
 - **For every agent, or for teaching.** The tool is for understanding the topic and its material before and while
   the plan is made (the learner's choice, 2026-12-07). The tutor has it in the measure phase only; once teaching
   starts it has none, and neither do the coach and the graph builder. A tutor that needs a video's picture while
-  teaching asks for research (`research_request`), and the researcher may have the video watched.
+  teaching asks for research (`research_request`), and the researcher may have the video watched: `tutor/base.md`
+  says so in every phase while a key is set (§4).
 
 Off is the default: the tool exists only while a TwelveLabs key is set in Settings → Learning → Video.
 
@@ -122,9 +123,18 @@ The learner asked for this to be explicit, and it is said in three places and ch
 
 - **The tool's description** says it is only for what the picture holds and the captions don't, and that each call
   downloads the video, spends the learner's minutes and takes minutes.
-- **Three prompts** (`tutor/phases/measure.md` "Having a video watched, rarely", `planner/base.md` "A video's
+- **Three prompts** (`tutor/phases/measure.md` "Having a video watched", `planner/base.md` "A video's
   picture", `jobs/researcher.md` "Having a video watched", each behind the `video` flag) say: read the captions
   first; never have a video watched for something they answer; name the part; ask one specific question.
+- **A goal learned mostly by watching is where the picture is needed** (the learner's choice, 2026-12-07, after a
+  tutor told them the researcher only reads captions): a technique done by hand, drawing, an instrument, a sport,
+  a program's interface. There the tutor's and the researcher's prompts call a watch the expected step. The
+  researcher chooses its two videos of the run from their captions, has the part it would list watched and writes
+  the venue's `note` from what the video model saw. `tutor/base.md` tells the tutor in every phase, teaching
+  included, that finding and judging videos is the researcher's work, that the researcher can judge the picture
+  (this sentence only while a key is set), and to name the learner's creators in the request, since the
+  researcher never sees the conversation. The measure prompt adds that before the goal is set they go into
+  `materials`.
 - **`visualNeed` is a required argument**: what the question needs from the picture and why the captions don't give
   it. A call without it, or with fewer than three words in it, is refused before anything is fetched, and the
   refusal points to the captions. It is sent to the video model with the question.
