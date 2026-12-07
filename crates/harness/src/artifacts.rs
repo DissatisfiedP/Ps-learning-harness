@@ -234,9 +234,18 @@ fn escape_attr(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
+/// Starts the handle line of a plugin tool's result.
+const HANDLE: &str = "artifact: ";
+
 /// The handle line appended to a plugin tool's text result.
 pub fn placement_line(id: &str) -> String {
-    format!("artifact: {id} — place it once with ![a short description](artifact:{id}) next to the sentence that refers to it")
+    format!("{HANDLE}{id} — place it once with ![a short description](artifact:{id}) next to the sentence that refers to it")
+}
+
+/// The artifact a tool result names in its handle line ([`placement_line`]).
+pub(crate) fn placed_id(content: &str) -> Option<&str> {
+    let line = content.lines().rev().find_map(|l| l.strip_prefix(HANDLE))?;
+    line.split(' ').next().filter(|id| !id.is_empty())
 }
 
 #[cfg(test)]

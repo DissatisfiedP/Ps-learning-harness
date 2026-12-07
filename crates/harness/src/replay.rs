@@ -791,7 +791,8 @@ pub(crate) fn conversation(ops: &[Op]) -> Vec<Message> {
 /// it was there. Pictures from before the first section, and from a section
 /// still open, are sent. Set images the tutor looked at follow the same rule
 /// (`image_set::look_blocks`), and so do the web images an agent searched
-/// for and the one it showed (`images::candidate_blocks`, `shown_blocks`).
+/// for and the one it showed (`images::candidate_blocks`, `shown_blocks`),
+/// and the images of a grid the `live-search` plugin showed (`grid_blocks`).
 /// `candidates` is where this process holds what a search found; `None` is
 /// for an agent that chooses no image (the planner), which gets a line per
 /// candidate and no picture.
@@ -934,6 +935,14 @@ pub(crate) fn conversation_with(
                         // The image the agent showed, as the learner has
                         // it: read from the artifact in this log.
                         b.defer(crate::images::shown_blocks(
+                            ops,
+                            withheld(section),
+                            &r.content,
+                        ));
+                    } else if t.name == crate::images::GRID_TOOL && !r.is_error {
+                        // A grid of web images the learner was shown: the
+                        // agent gets the pictures too, from this log.
+                        b.defer(crate::images::grid_blocks(
                             ops,
                             withheld(section),
                             &r.content,

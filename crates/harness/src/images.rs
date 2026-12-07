@@ -536,12 +536,70 @@ pub(crate) fn candidate_blocks(
     out
 }
 
+/// The embedded raster images of a figure, in document order, each as
+/// `(media type, base64)`.
+fn embedded_all(svg: &str) -> Vec<(String, String)> {
+    const OPEN: &str = "href=\"data:image/";
+    let mut out = Vec::new();
+    let mut rest = svg;
+    while let Some(found) = rest.find(OPEN) {
+        let at = found + "href=\"".len();
+        let Some(len) = rest[at..].find('"') else {
+            break;
+        };
+        if let Some((mime, b64)) = uri_parts(&rest[at..at + len]) {
+            out.push((mime.to_owned(), b64.to_owned()));
+        }
+        rest = &rest[at + len..];
+    }
+    out
+}
+
 /// The embedded raster image of a shown figure, as `(media type, base64)`.
 fn embedded(svg: &str) -> Option<(String, String)> {
-    let at = svg.find("href=\"data:image/")? + "href=\"".len();
-    let uri = &svg[at..at + svg[at..].find('"')?];
-    let (mime, b64) = uri_parts(uri)?;
-    Some((mime.to_owned(), b64.to_owned()))
+    embedded_all(svg).into_iter().next()
+}
+
+/// The `live-search` plugin's tool that shows the learner a numbered grid
+/// of images. Replay knows it by name, as it knows the core tools.
+pub(crate) const GRID_TOOL: &str = "live_search_images";
+
+/// What the model gets after a grid's result: each picture of the figure,
+/// numbered as the learner sees it, read from the artifact in the session
+/// log; or a line saying why they aren't sent. The grid reaches the learner
+/// with the call, so the agent looks at what it has already shown: enough
+/// to ask only about what is in a picture, not to choose before showing
+/// (that is [`SEARCH_TOOL`] and [`SHOW_TOOL`]). Empty for a result that
+/// names no figure.
+pub(crate) fn grid_blocks(ops: &[Op], withheld: Option<&str>, content: &str) -> Vec<ContentBlock> {
+    let Some(id) = crate::artifacts::placed_id(content) else {
+        return Vec::new();
+    };
+    let pictures = match withheld {
+        None => ops
+            .iter()
+            .find_map(|o| match o {
+                Op::Artifact(a) if a.artifact_id == id => Some(embedded_all(&a.fallback_svg)),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        Some(_) => Vec::new(),
+    };
+    if pictures.is_empty() {
+        return vec![ContentBlock::text(format!(
+            "[the images of figure `{id}`] ({})",
+            withheld.unwrap_or("not in this session's log")
+        ))];
+    }
+    let mut out = Vec::with_capacity(pictures.len() * 2);
+    for (i, (media_type, data)) in pictures.into_iter().enumerate() {
+        out.push(ContentBlock::text(format!(
+            "[image {} of figure `{id}`, as the learner sees it]",
+            i + 1
+        )));
+        out.push(ContentBlock::Image { media_type, data });
+    }
+    out
 }
 
 /// What the model gets after a show result: the picture as the learner has
@@ -1097,6 +1155,64 @@ mod tests {
         let other = shown_blocks(&[], None, &result);
         assert_eq!(images(&other), 0);
         assert!(shown_blocks(&ops, None, "an ordinary result").is_empty());
+    }
+
+    /// The grid a plugin search showed the learner is sent to the agent
+    /// too, picture by picture in the figure's order, so it does not ask
+    /// about images it has only read captions of.
+    #[test]
+    fn the_images_of_a_shown_grid_follow_its_result_in_order() {
+        let cell = |bytes: &[u8]| Fetched {
+            source: source("https://up.example/a.png".into(), None),
+            data_uri: encode_fit(bytes, "image/png", Fit::grid(2).budget, DISPLAY_PX).unwrap(),
+        };
+        let shown = [cell(&png(40, 30, false)), cell(&png(30, 40, true))];
+        let grid = crate::plugins::native::live_search::figure(&shown);
+        let at = |s: u32| format!("2026-12-07T10:00:{s:02}.000Z");
+        let result = format!(
+            "2 images for \"heart\"\n\n{}",
+            crate::artifacts::placement_line("A1")
+        );
+        let lines = [
+            json!({ "op": "message", "opId": "o1", "at": at(0), "role": "user", "content": "hearts" }),
+            json!({ "op": "tool", "opId": "o2", "at": at(1), "callId": "g1", "name": GRID_TOOL,
+                "args": { "query": "heart" }, "plugin": "live-search", "platforms": ["desktop", "mobile"] }),
+            json!({ "op": "artifact", "opId": "o3", "at": at(2), "artifactId": "A1", "pluginId": "live-search",
+                "pluginVersion": "0.1.0", "packageHash": "h", "tool": GRID_TOOL, "input": {}, "data": {},
+                "fallbackSvg": crate::artifacts::sanitize_svg(&grid).unwrap(),
+                "platforms": ["desktop", "mobile"] }),
+            json!({ "op": "tool", "opId": "o4", "at": at(3), "callId": "g1", "name": GRID_TOOL,
+                "result": { "content": result, "isError": false } }),
+        ];
+        let ops: Vec<Op> = lines
+            .into_iter()
+            .map(|line| serde_json::from_value(line).unwrap())
+            .collect();
+        let sent = |vision: bool| {
+            let messages = crate::replay::conversation_with(&ops, None, vision, true, &[], None);
+            let blocks: Vec<ContentBlock> = messages.into_iter().flat_map(|m| m.content).collect();
+            blocks
+        };
+        let seen = sent(true);
+        let pictures: Vec<(&str, &str)> = seen
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Image { media_type, data } => {
+                    Some((media_type.as_str(), data.as_str()))
+                }
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<(&str, &str)> = shown
+            .iter()
+            .map(|f| uri_parts(&f.data_uri).unwrap())
+            .collect();
+        assert_eq!(pictures, expected);
+        assert!(text(&seen).contains("[image 2 of figure `A1`"));
+        // A model that can't see gets the reason, not the pictures.
+        let blind = sent(false);
+        assert_eq!(images(&blind), 0);
+        assert!(text(&blind).contains(NO_VISION), "{}", text(&blind));
     }
 
     /// A Learn session written before web images existed: a plugin's
