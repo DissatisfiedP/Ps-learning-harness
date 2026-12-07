@@ -1062,7 +1062,7 @@ Two more formats fall the same way and were already built that way: a **faded wo
 
 | Alternative | For | Against |
 |---|---|---|
-| Give both agents the `live-search` plugin's image grid | Built | The learner sees every image before the agent has seen any, and the model gets captions only, so it cannot write a criterion about what is in a picture. Up to six images share one figure's bytes, each at most 360 px: too small to draw on. Needs the learner's permission; scoped to the tutor |
+| Give both agents the `live-search` plugin's image grid | Built | The learner sees every image before the agent has seen any (when this was decided the model got captions only; since 2026-12-07 it is sent the grid's images after the call, `docs/plugins.md` §12). Up to six images share one figure's bytes, each at most 360 px: too small to draw on. It was off until the learner allowed it and scoped to the tutor; both have changed since, and the coach has its image search |
 | One tool that searches and shows its first hit | One call | The agent has not looked at what it shows; a first hit can be the wrong view, or print the answer |
 | The choice as a field: `figure` takes a candidate id | One call fewer | `figure` would mean two things. The image could not be shown in the lesson before the question. The rubric would be committed in the same call that first puts the picture at the learner's size in front of anyone |
 | **Two tools: the search returns candidates to the model, `image_show` makes one an artifact** (chosen) | The agent looks first; the result is an ordinary artifact, so `figure`, placement and sync need nothing new | One more tool call, and the pictures in the context |
