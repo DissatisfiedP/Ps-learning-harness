@@ -1362,7 +1362,14 @@ async function pluginsCase() {
   await until('cas disabled', () => page.evaluate(`/Disabled · built in/.test(${row('cas')}?.querySelector('.meta')?.textContent ?? '')`));
   expect(!(await page.evaluate(`document.getElementById('consent').open`)), 'Disable asked for consent');
 
-  // The network one names its own permission.
+  // The network one is on from the start though it declares a permission,
+  // and says what it may do. Turned off and on again, it asks: the consent
+  // screen names its own permission.
+  const live = await state('live-search');
+  expect(/Enabled · built in/.test(live.meta) && /Use the network/.test(live.access), `live-search row: ${JSON.stringify(live)}`);
+  await press('live-search', 'Disable');
+  await until('live-search disabled', () => page.evaluate(`/Disabled · built in/.test(${row('live-search')}?.querySelector('.meta')?.textContent ?? '')`));
+  expect(!(await page.evaluate(`document.getElementById('consent').open`)), 'Disable asked for consent');
   await press('live-search', 'Enable');
   await until('live-search consent', () => page.evaluate(`document.getElementById('consent').open`));
   c = await page.evaluate(consent);
@@ -1372,7 +1379,7 @@ async function pluginsCase() {
   const errors = await page.evaluate('window.__errors');
   expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
   await page.close();
-  console.log('plugins: built-ins have no Remove and read "built in"; one with permissions starts off, Enable shows the consent screen naming them (Cancel changes nothing), Disable needs none');
+  console.log('plugins: built-ins have no Remove and read "built in"; one with permissions starts off, Enable shows the consent screen naming them (Cancel changes nothing), Disable needs none; live search starts on and asks only when turned on again');
 }
 
 // --- practice ----------------------------------------------------------------

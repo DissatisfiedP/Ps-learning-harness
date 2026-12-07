@@ -45,7 +45,7 @@
       },
       {
         id: 'live-search', title: 'Live search', description: 'Searches the web while teaching.', version: '0.1.0', api: 1,
-        platforms: ['desktop', 'mobile'], permissions: ['net'], enabled: false, source: 'built-in', packageHash: 'builtin-live-search',
+        platforms: ['desktop', 'mobile'], permissions: ['net'], enabled: true, source: 'built-in', packageHash: 'builtin-live-search',
         hasView: false, tools: ['live_search'], builtin: true, onPlatform: true,
       },
     );
