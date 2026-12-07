@@ -24,9 +24,10 @@ by API key or subscription sign-in. Everything it records is plain text files th
    gives hints one rung at a time, and retests a miss in a new form. Problems come one at a
    time, as a set, or as a timed exam paper. Where the model reads images and the screen has a
    scratch pad, the tutor and the coach can also ask for an answer as a drawing and mark it
-   against criteria fixed beforehand. The drawing can be made on a real picture: the tutor or
-   the coach searches the web for one (Wikimedia Commons, or Brave with a key), looks at the
-   candidates, and shows you one with its source and credit to mark, label or correct.
+   against criteria fixed beforehand. Where the model reads images, the tutor or the coach can
+   also show you a real picture: it searches the web (Wikimedia Commons, or Brave with a key),
+   looks at the candidates, and shows one with its source and credit, to look at or, in a
+   drawing question, to mark, label or correct.
 5. **Review.** Each idea has a memory state (FSRS) computed from your answers. When recall is
    likely to have faded, Home offers it for practice: as a new problem, or in a quick deck of
    cards that are written fresh each time, typed, and never self-graded. Memory state is kept
@@ -107,8 +108,8 @@ need WebKitGTK 4.1 (~840 MB with its dependencies, from cache.nixos.org).
   "Continue here anyway". Sessions made by an older tutor open read-only.
 - A built-in plugin that needs a permission stays off until you allow it: in Settings, or when
   the tutor or the plan asks for it. Live search is the exception: it is on unless you turn it
-  off. The tutor uses it (web pages and images) in the sections the plan gives it to; the
-  practice coach can always find images with it, except in a card deck.
+  off. The tutor uses it (web pages, and grids of images to browse) in the sections the plan
+  gives it to.
 - Course and exam goals never get hunts. Calibration appears only after 20 graded answers.
 - The `sandbox` labs need Podman or Docker; `code-runner` and `repl` need the language's
   toolchain on `PATH`.
