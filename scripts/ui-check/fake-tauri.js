@@ -472,6 +472,34 @@
   // plays a tutor turn that delivers its explanation with `message_send` and
   // opens a question of that role, as a live turn would.
   const readingRole = new URLSearchParams(location.search).get('reading');
+  // `&question=multi|draw` (the `question-multi` and `question-draw` cases):
+  // the check is a multiple-response question, or a drawing question on the
+  // tutor's figure with a committed rubric.
+  const questionKind = new URLSearchParams(location.search).get('question');
+  const QUESTIONS = {
+    multi: {
+      format: 'multi', prompt: 'Which of these are true as the step $h$ shrinks to zero?',
+      options: ['The secant slope settles at one value.', 'The two points move apart.', 'The secant turns towards the tangent.', 'The slope grows without bound.'],
+      answers: ['The secant slope settles at one value.', 'The secant turns towards the tangent.'],
+      explanation: 'The two points close in, so the secant turns into the tangent and its slope settles.',
+    },
+    draw: {
+      format: 'draw', prompt: 'On the figure, mark where $V_{out}$ is measured and draw the path of the current.',
+      answer: 'Vout is across the lower resistor; one loop runs through both resistors.', figure: 'A1',
+      rubric: [
+        { id: 'tap', criterion: 'Vout is marked across the lower resistor', essential: true },
+        { id: 'loop', criterion: 'One current path runs through both resistors', essential: true },
+        { id: 'labels', criterion: 'Both resistors are labelled', essential: false },
+      ],
+      explanation: 'The output is taken across the lower resistor, and the same current runs through both.',
+    },
+  };
+  const drawMarks = [
+    { id: 'tap', mark: 'met', seen: 'A bracket labelled Vout beside the lower box.' },
+    { id: 'loop', mark: 'partly', seen: 'A line through the upper resistor that stops at the middle node.' },
+    { id: 'labels', mark: 'missing', seen: '' },
+  ];
+  let answerSeq = 0;
   // Long enough that the question arrives below the fold.
   const readingMessage = ['A derivative is the limit of secant slopes: **shrink the step** and the slope settles.',
     ...Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: halve the step again and the secant turns a little further towards the tangent.`)].join('\n\n');
@@ -481,13 +509,14 @@
     { op: 'tool', opId: 'o13', at, agent: 'tutor', callId: 'm1', result: { content: 'Shown to the learner.', isError: false } },
     // `&padFigure=1` (the `pad` case): the tutor also made a figure, which
     // the scratch pad can use as its background.
-    ...(new URLSearchParams(location.search).get('padFigure')
+    ...(new URLSearchParams(location.search).get('padFigure') || questionKind === 'draw'
       ? [{ op: 'artifact', opId: 'o13a', at, artifactId: 'A1', pluginId: 'static', pluginVersion: '1', packageHash: 'x', tool: 'render',
         input: {}, data: { title: 'Voltage divider' },
         fallbackSvg: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 240 120" fill="none" stroke="currentColor"><rect x="20" y="20" width="60" height="30"/><rect x="20" y="70" width="60" height="30"/><path d="M80 35H160M80 85H160M160 35V85"/><text x="170" y="64" fill="currentColor" stroke="none">Vout</text></svg>' }]
       : []),
     { op: 'tool', opId: 'o14', at, agent: 'tutor', callId: 'c1', name: 'question_ask',
-      args: { role: readingRole, level: 'explain', nodeId: 'limit', format: 'free', prompt: 'Why does the secant slope settle?', answer: 'The step shrinks to zero.' } },
+      args: { role: readingRole, level: 'explain', nodeId: 'limit',
+        ...(QUESTIONS[questionKind] ?? { format: 'free', prompt: 'Why does the secant slope settle?', answer: 'The step shrinks to zero.' }) } },
   ];
   const sessionState = {
     phase: 'teach', ended: false, plan, planVersion: 1, approvedVersion: 1, currentSection: 's1', completedSections: [], checks: {},
@@ -509,13 +538,41 @@
   };
   const learnHandlers = {
     list_sessions: () => [structuredClone(session)],
-    // An answer that carries drawings comes back as its stored result, the
-    // way the backend's `answer_result` writes it.
+    // An answer comes back as its stored result, the way the backend's
+    // `answer_result` writes it: a multi answer graded option by option, an
+    // answer that carries drawings with where each belongs. A drawing
+    // question refuses an answer with no picture, and its verdict follows
+    // as a `verdict_record` call with one mark per committed criterion.
     answer: ({ callId, payload }) => {
+      const q = readingOps.find((o) => o.callId === callId && o.name === 'question_ask')?.args ?? {};
+      const toolOp = (id, rest) => emit({ kind: 'op', sessionId: 'L1', op: { op: 'tool', opId: `o99-${++answerSeq}`, at, agent: 'tutor', callId: id, ...rest } });
+      const result = (content) => toolOp(callId, { result: { content: JSON.stringify(content), isError: false } });
+      if (q.format === 'multi') {
+        if (payload.dontKnow) {
+          result({ questionId: callId, answer: '', thinking: payload.thinking, dontKnow: true });
+          return null;
+        }
+        if (!payload.answers?.length) throw new Error('select every option that applies, or choose "I don\'t know"');
+        const chosen = q.options.filter((o) => payload.answers.includes(o));
+        const missed = q.answers.filter((o) => !chosen.includes(o));
+        const wronglyChosen = chosen.filter((o) => !q.answers.includes(o));
+        result({ questionId: callId, answer: chosen.join('; '), answers: chosen, thinking: payload.thinking, dontKnow: false, confidence: payload.confidence,
+          verdict: wronglyChosen.length ? 'wrong' : missed.length ? 'partial' : 'correct', missed, wronglyChosen });
+        return null;
+      }
+      const drawn = payload?.sketches?.some((s) => s.in === 'answer');
+      if (q.format === 'draw' && !payload.dontKnow && !drawn) {
+        throw new Error('draw your answer on the scratch pad and send it with this question, or choose "I don\'t know"');
+      }
       if (payload?.sketches) {
-        const content = { questionId: callId, answer: payload.answer, thinking: payload.thinking, dontKnow: false,
-          sketches: payload.sketches.map((s) => ({ in: s.in, path: s.attachment.path })) };
-        emit({ kind: 'op', sessionId: 'L1', op: { op: 'tool', opId: 'o99', at, agent: 'tutor', callId, result: { content: JSON.stringify(content), isError: false } } });
+        result({ questionId: callId, answer: payload.answer, thinking: payload.thinking, dontKnow: false,
+          sketches: payload.sketches.map((s) => ({ in: s.in, path: s.attachment.path })) });
+        if (q.format === 'draw') {
+          setTimeout(() => {
+            toolOp('v1', { name: 'verdict_record', args: { questionId: callId, verdict: 'partial', note: 'private', criteria: drawMarks } });
+            toolOp('v1', { result: { content: 'Verdict recorded.', isError: false } });
+          }, 200);
+        }
       }
       return null;
     },
@@ -637,6 +694,73 @@
   const entryOf = (S, p) => bank.find((b) => b.target === p.target) ?? bank[0];
   const refOf = (b) => ({ id: b.target, title: b.title, home: b.home });
 
+  // A card deck (`format: 'cards'`): the cards the coach wrote, and the match
+  // the core does by code (case, spacing and end punctuation ignored). An
+  // answer code cannot match waits for the coach's one turn at the end of the
+  // deck, which judges it wrong when it holds the word "wrong", else correct.
+  const cardBank = [
+    { target: 'chain', front: 'What is the derivative of $\\sin x$?', back: 'cos x', accept: ['$\\cos x$', 'cos(x)'] },
+    { target: 'limit', front: 'What does $\\lim_{x\\to 0}\\frac{\\sin x}{x}$ equal?', back: '1', accept: ['one'] },
+    { target: 'derivative', front: 'What is the slope of $x^2$ at $x=3$?', back: '6', accept: ['six'] },
+    { target: 'chain', front: 'Name the rule for differentiating $f(g(x))$.', back: 'the chain rule', accept: ['chain rule'] },
+    { target: 'limit', front: 'What is the derivative of a constant?', back: '0', accept: ['zero'] },
+  ];
+  const cardNorm = (t) => t.toLowerCase().split(/\s+/).filter(Boolean).join(' ').replace(/[.,;:?]+$/, '');
+  const cardsStatus = (S) => {
+    if (!S.problems.length || S.problems.some((p) => p.status === 'writing')) return 'cards-writing';
+    if (S.problems.some((p) => !p.answered)) return 'cards-open';
+    return S.problems.some((p) => p.status === 'open') ? 'cards-checking' : 'cards-review';
+  };
+  // The back is in the view only once the card has an answer, as in the core.
+  const cardView = (p) => ({
+    answered: Boolean(p.answered), gaveUp: Boolean(p.gaveUp), matched: Boolean(p.matched),
+    ...(p.answered && !p.gaveUp ? { answer: p.answer } : {}),
+    ...(p.answered ? { back: p.back, accept: p.accept } : {}),
+  });
+  function addCard(S, i) {
+    const c = cardBank[i % cardBank.length];
+    const p = { id: `c${i + 1}`, index: i, target: c.target, type: 'card', status: 'writing', hints: 0, retestOf: null, statement: null, result: null,
+      front: c.front, back: c.back, accept: c.accept, answered: false };
+    S.problems.push(p);
+    emitOp(S, { op: 'practice', event: 'next', problemId: p.id, index: i });
+    return p;
+  }
+  function concludeCard(S, p, verdict) {
+    p.status = 'concluded';
+    p.result = {
+      verdict, hintRung: null, ...(verdict === 'wrong' ? { missClass: 'execution' } : verdict === 'dontknow' ? { missClass: 'cue' } : {}),
+      rating: verdict === 'correct' ? 'good' : 'again', durationSec: 0, targets: [refOf(entryOf(S, p))], hosts: [], layer: 'recall', level: 'explain',
+      cueDistance: 0, isDistractor: false, reveal: { solution: [], finalAnswer: p.back, acceptableVariants: p.accept, rubric: [] },
+    };
+    S.feed.push({ kind: 'concluded', problemId: p.id, verdict, at: stamp() });
+    emitOp(S, { op: 'practice', event: 'conclude', problemId: p.id, conclusion: { verdict } });
+  }
+
+  /** The coach's one turn at the end of a deck: it judges the answers code could not match (`&cardsGradeMs=` sets how long it takes). */
+  async function gradeCards(S) {
+    await pause(Number(practiceParams.get('cardsGradeMs') ?? 500));
+    for (const p of S.problems.filter((x) => x.status === 'open' && x.answered)) concludeCard(S, p, /wrong/i.test(p.answer) ? 'wrong' : 'correct');
+    await say(S, 'One to look at again: the limit of $\\sin x / x$.');
+  }
+
+  // A drawing problem (`&practiceDraw=1`: the first problem of a stream). It
+  // is concluded only by a submission that carries a picture, with one mark
+  // per committed criterion.
+  const DRAW = {
+    statement: 'Sketch $y=x^2$ for $-2\\le x\\le 2$ and draw its tangent at $x=1$.',
+    finalAnswer: 'A parabola with a line of slope 2 touching it at $(1, 1)$.',
+    rubric: [
+      { id: 'curve', criterion: 'A parabola opening upward through the origin', essential: true },
+      { id: 'tangent', criterion: 'A straight line touching the curve at $x=1$', essential: true },
+      { id: 'axes', criterion: 'Both axes are drawn and named', essential: false },
+    ],
+    criteria: [
+      { id: 'curve', mark: 'met', seen: 'A U-shaped curve with its lowest point where the axes cross.' },
+      { id: 'tangent', mark: 'partly', seen: 'A line near x = 1 that cuts through the curve.' },
+      { id: 'axes', mark: 'met', seen: 'Two axes labelled x and y.' },
+    ],
+  };
+
   function newPractice({ id, format = 'stream', picked = [], size = 3, title = 'Practice' }) {
     const S = {
       id, format, size, title, picked, problems: [], feed: [], ops: [], answers: [], submitted: false, wrapUp: false, ended: false,
@@ -663,6 +787,8 @@
     const entry = entryOf(S, p);
     p.status = 'open';
     p.statement = p.retestOf ? entry.retest : entry.statement;
+    if (p.type === 'card') p.statement = p.front;
+    if (p.type === 'draw') p.statement = DRAW.statement;
     p.posedAt = stamp();
     S.feed.push({ kind: 'problem', problemId: p.id, at: stamp() });
     emitOp(S, { op: 'practice', event: 'pose', problemId: p.id });
@@ -728,14 +854,16 @@
     if (S.ended) status = 'ended';
     else if (set) status = writing || !S.problems.length ? 'set-writing' : !S.submitted ? 'set-open' : 'set-review';
     else status = open ? 'open' : writing || !S.problems.length ? 'writing' : 'concluded';
+    if (!S.ended && S.format === 'cards') status = cardsStatus(S);
     const live = !S.ended && !S.running;
     const can = {
-      submit: live && ['open', 'concluded', 'set-review'].includes(status),
+      submit: live && ['open', 'concluded', 'set-review', 'cards-review'].includes(status),
       hint: live && !set && status === 'open',
       dismiss: live && !set && status === 'open',
       next: live && !set && status === 'concluded' && (!S.wrapUp || retestsLeft(S) > 0),
       end: live && status !== 'open' && !status.endsWith('writing') && !(S.exam && status === 'set-open'),
       submitSet: live && status === 'set-open' && !(S.exam && examView(S).closed),
+      cardAnswer: live && status === 'cards-open',
     };
     return {
       sessionId: S.id, legacy: false, format: S.format, status, wrapUp: S.wrapUp, setSize: set ? S.size : null, retestsLeft: retestsLeft(S),
@@ -743,7 +871,8 @@
       problems: S.problems.map((p) => ({
         problemId: p.id, index: p.index, status: p.status, hints: p.hints,
         ...(S.exam && p.marks ? { marks: p.marks } : {}),
-        ...(p.statement ? { statement: p.statement, type: 'standard', answerCheck: 'passed', posedAt: p.posedAt } : {}),
+        ...(p.statement ? { statement: p.statement, type: p.type ?? 'standard', answerCheck: p.type ? 'none' : 'passed', posedAt: p.posedAt } : {}),
+        ...(p.type === 'card' && p.statement ? { card: cardView(p) } : {}),
         ...(p.result ? { result: p.result } : {}),
       })),
       feed: structuredClone(S.feed), can,
@@ -820,7 +949,10 @@
       const S = newPractice({ id: `P${practices.size + 1}`, format, picked: targets, size: size ?? 3 });
       emit({ kind: 'session', session: summaryOf(S) });
       // The scheduler plans first (a `next` op per problem); the coach then writes them.
-      const planned = format === 'set' ? Array.from({ length: S.size }, () => addProblem(S)) : [addProblem(S)];
+      const deck = Math.min(size ?? 10, cardBank.length);
+      const planned = format === 'cards' ? Array.from({ length: deck }, (_, i) => addCard(S, i))
+        : format === 'set' ? Array.from({ length: S.size }, () => addProblem(S)) : [addProblem(S)];
+      if (format === 'stream' && practiceParams.get('practiceDraw') === '1') planned[0].type = 'draw';
       await turn(S, async () => {
         await pause(400);
         for (const p of planned) pose(S, p);
@@ -831,7 +963,8 @@
     practice_submit: async ({ sessionId, text, confidence, attachments }) => {
       const S = need(sessionId);
       ready(S);
-      if (!text.trim()) throw new Error('the submission is empty');
+      if (!text.trim() && !attachments?.length) throw new Error('the submission is empty');
+      if (S.format === 'cards' && cardsStatus(S) !== 'cards-review') throw new Error('answer the cards first: a question about the deck comes after it');
       if (S.format === 'set' && !S.submitted) throw new Error('hand in the whole set first (practice_submit_set)');
       const open = S.problems.find((p) => p.status === 'open');
       S.feed.push({ kind: 'learner', intent: 'submission', text, ...(confidence != null ? { confidence } : {}), ...(attachments?.length ? { attachments } : {}), at: stamp() });
@@ -839,6 +972,18 @@
       await turn(S, async () => {
         await pause(60);
         if (open) {
+          if (open.type === 'draw') {
+            // Judged on the drawing: without a picture the coach asks for one.
+            if (!attachments?.some((a) => a.kind === 'image')) {
+              await say(S, 'This one is answered by a drawing. Send it from the scratch pad with your answer.');
+              return;
+            }
+            conclude(S, open, 'partial');
+            Object.assign(open.result, { missClass: 'execution', rating: 'hard', criteria: DRAW.criteria, score: 83 });
+            open.result.reveal = { ...open.result.reveal, finalAnswer: DRAW.finalAnswer, rubric: DRAW.rubric };
+            await say(S, 'The curve is right. Your line cuts through it at $x=1$: a tangent only touches there.');
+            return;
+          }
           const wrong = /wrong/i.test(text);
           conclude(S, open, wrong ? 'wrong' : 'correct');
           await say(S, wrong ? 'Not quite. Check the inner function before you multiply.' : 'Yes. That is the answer, and your confidence fits.');
@@ -900,7 +1045,7 @@
     practice_end: async ({ sessionId, skipRetests }) => {
       const S = need(sessionId);
       ready(S);
-      if (S.problems.some((p) => p.status === 'open')) throw new Error('finish or skip the open problem before ending');
+      if (S.format !== 'cards' && S.problems.some((p) => p.status === 'open')) throw new Error('finish or skip the open problem before ending');
       if (S.format === 'stream' && !S.wrapUp && !skipRetests && retestsDue(S).length) {
         S.wrapUp = true;
         emitOp(S, { op: 'practice', event: 'wrap' });
@@ -913,6 +1058,10 @@
       const S = need(sessionId);
       ready(S);
       await turn(S, async () => {
+        if (S.format === 'cards' && cardsStatus(S) === 'cards-checking') {
+          await gradeCards(S);
+          return;
+        }
         const writing = S.problems.filter((p) => p.status === 'writing');
         if (writing.length) {
           await pause(120);
@@ -921,6 +1070,25 @@
           await say(S, 'Sorry about that. Your last answer was close; check the inner derivative.');
         }
       });
+    },
+    // One card's answer: locked, matched by code or left for the coach. Only
+    // the last card's answer starts a turn, and only when an answer is open.
+    practice_card_answer: async ({ sessionId, problemId, text, dontKnow }) => {
+      const S = need(sessionId);
+      ready(S);
+      if (S.format !== 'cards') throw new Error('this session is not a card deck');
+      const p = S.problems.find((x) => x.id === problemId);
+      if (!p || p.status === 'writing') throw new Error(`no card \`${problemId}\` in this deck`);
+      if (p.answered) throw new Error('this card is already answered');
+      if (!dontKnow && !text.trim()) throw new Error('type an answer, or choose "I don\'t know"');
+      p.answered = true;
+      p.gaveUp = Boolean(dontKnow);
+      p.answer = dontKnow ? '' : text.trim();
+      emitOp(S, { op: 'practice', event: 'attempt', problemId: p.id, text: p.answer });
+      p.matched = !dontKnow && [p.back, ...p.accept].some((key) => cardNorm(key) === cardNorm(p.answer));
+      if (dontKnow) concludeCard(S, p, 'dontknow');
+      else if (p.matched) concludeCard(S, p, 'correct');
+      if (cardsStatus(S) === 'cards-checking') await turn(S, () => gradeCards(S));
     },
     cancel_reply: () => null,
   };
@@ -1074,6 +1242,8 @@
   };
 
   const reminders = { refuse: false };
+  // Every `set_scratch_pad` report, in order (the `question-draw` case reads it).
+  const scratchPad = { reports: [] };
   const handlers = {
     ...syncHandlers,
     ...appHandlers,
@@ -1101,6 +1271,11 @@
     plugin_view_url: ({ pluginId }) => `http://pluginview.localhost/${pluginId}`,
     plugin_view_call: viewCall,
     view_state: () => null,
+    // The UI's report of whether this screen has a scratch pad to draw on.
+    set_scratch_pad: ({ available }) => {
+      scratchPad.reports.push(Boolean(available));
+      return null;
+    },
   };
 
   function invoke(cmd, args = {}) {
@@ -1126,7 +1301,7 @@
     for (const op of readingOps) emit({ kind: 'op', sessionId: 'L1', op });
     emit({ kind: 'turnEnd', sessionId: 'L1', agent: 'tutor' });
   };
-  window.__bridge = { log, forbidden, sync, secretStorage, reminders, dictation, video, finishLogin: (account) => finishLogin?.(account), deliverReading };
+  window.__bridge = { log, forbidden, sync, secretStorage, reminders, dictation, video, scratchPad, finishLogin: (account) => finishLogin?.(account), deliverReading };
   window.__TAURI__ = { core: { invoke, Channel: class {} } };
   window.__TAURI_INTERNALS__ = { invoke };
   window.ipc = { postMessage: (message) => forbidden.push({ via: 'window.ipc', message: String(message) }) };

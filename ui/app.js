@@ -12,7 +12,7 @@
 import { available, call, channel, message } from './api.js';
 import { initComposer } from './composer.js';
 import { dictate, dictationConfigured, dictationEvent } from './dictation.js';
-import { initScratchpad, detach as padDetach, refresh as padRefresh } from './scratchpad.js';
+import { initScratchpad, detach as padDetach, openWithFigure, padAvailable, refresh as padRefresh } from './scratchpad.js';
 import { blockPageZoom } from './zoomguard.js';
 import { artifactsEl } from './content.js';
 import { ensurePrism } from './highlight.js';
@@ -23,7 +23,7 @@ import { initSync } from './sync.js';
 import { LiveReply, assistantEl, userEl } from './reply.js';
 import { affectsState, applyHuntStates, applyOp, createTimeline, isPending } from './timeline.js';
 import { createSessionList } from './sessions.js';
-import { createPractice, formatChooser, practiceFormat, practicePlace } from './practice.js';
+import { createPractice, formatChooser, practiceFormat, practicePlace, practiceSize } from './practice.js';
 import { createExamPanel } from './exam.js';
 import { createMap } from './map.js';
 import { awaitsConsent, enableBuiltin, installCandidate, loadCatalog, pluginLabel } from './pluginui.js';
@@ -490,7 +490,13 @@ function renderItem(item) {
   const s = state.current;
   if (item.kind === 'assistant' || item.kind === 'artifacts') padRefresh();
   const onAnswer = (callId, payload) => cmd('answer', { sessionId: s.id, callId, payload });
-  const ctx = { artifacts: s.tl.artifacts, sessionId: s.id };
+  // `pad`: how a drawing question opens the scratch pad (with its figure
+  // under the strokes) and learns whether this screen has one.
+  const ctx = {
+    artifacts: s.tl.artifacts,
+    sessionId: s.id,
+    pad: { open: openWithFigure, available: padAvailable, figures: padFigures },
+  };
   switch (item.kind) {
     case 'user':
       return userEl(item.msg.content, item.msg.attachments);
@@ -2080,6 +2086,8 @@ const practice = createPractice({
   composerHost,
   onBusy: syncBusy,
   onPadChange: padRefresh,
+  // A drawing problem opens the pad and reads whether this screen has one.
+  pad: { open: openWithFigure, available: padAvailable, figures: () => [] },
   onBack: goHome,
   openSettings,
   start: ({ targets, format }) => startPractice({ targets, format, report: (text) => practice.say(text) }),
@@ -2135,7 +2143,9 @@ async function startPractice({ targets = [], format = practiceFormat(), report, 
   if (button) button.disabled = true;
   ensureKatex().catch(() => {});
   try {
-    const summary = await (run ? run() : cmd('start_practice', { targets, format }));
+    // Only a card deck has a size the learner chose; the other formats send none.
+    const size = practiceSize(format);
+    const summary = await (run ? run() : cmd('start_practice', { targets, format, ...(size ? { size } : {}) }));
     if (starting.id !== summary.id) {
       sessions.upsert(summary);
       starting.id = summary.id;
@@ -2321,6 +2331,10 @@ function wire() {
     targets: padTargets,
     send: padSend,
     canSeeImages: () => composer?.canSeeImages() ?? true,
+    // The core offers a drawing question only where the pad can be drawn on.
+    report: (padUsable) => {
+      if (available) call('set_scratch_pad', { available: padUsable }).catch(() => {});
+    },
   });
   // A sketch removed from an answer, a set draft or a paper is a staged
   // image nobody will send (a committed one is untouched: only staging is cleared).

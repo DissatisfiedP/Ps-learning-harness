@@ -1397,7 +1397,7 @@ async function practice() {
   const home = await page.evaluate(`({ cue: ${textOf('#review-cue-text')}, toggle: Boolean(document.getElementById('mode-toggle')),
     hero: ${textOf('#hero')}, formats: ${qa('#review-cue-format input')}.map((r) => r.value), mapFormats: ${qa('#map-format input')}.map((r) => r.value) })`);
   expect(home.cue === '2 ideas are due: Chain rule, Limit of a function.' && !home.toggle && home.hero === 'What do you want to learn?'
-    && home.formats.join() === 'stream,set' && home.mapFormats.join() === 'stream,set', `Home: ${JSON.stringify(home)}`);
+    && home.formats.join() === 'stream,set,cards' && home.mapFormats.join() === 'stream,set,cards', `Home: ${JSON.stringify(home)}`);
 
   // Map: pick an idea, choose the format, Practise → start_practice with the idea's id.
   await page.evaluate(choose('review-cue-format', 'One at a time'));
@@ -2861,7 +2861,277 @@ async function videoCase() {
   console.log('video: Settings → Learning → Video after Dictation: key field + "No key yet" line, Get a key through open_external, an empty and a refused key in the status line, Save key → connected line + Remove key → key field again, a key from the environment named with no Remove, rules Save enabled by a change, out-of-range rules shown as stored, an empty rule not sent, a refused save in the error colour; TwelveLabs absent from Providers and the Dictation services; a video job line running (Cancel), failed, cancelled, done, its notes attached as the closed disclosure with the prefix stripped; research and planner lines unchanged');
 }
 
-const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase };
+// ---------- question formats: several right options, an answer that is a drawing, a card deck, a drawing problem ----------
+
+/** The learn fixture with its check asked as `kind` (`&question=`), the question card open. */
+async function openQuestion(kind, opts = {}) {
+  const page = await openApp('none', { query: `&fixture=learn&reading=check&question=${kind}`, ...opts });
+  await until('the session list', () => page.evaluate(`Boolean(document.querySelector('#session-list .session-open'))`));
+  await page.evaluate(`document.querySelector('#session-list .session-open').click()`);
+  await until('the session', () => page.evaluate(`Boolean(document.querySelector('#timeline .debrief'))`));
+  await page.evaluate(`window.__bridge.deliverReading()`);
+  await until('the question card', () => page.evaluate(`Boolean(document.querySelector('#timeline .exercise.pending .ex-form'))`));
+  // A check that follows the explanation waits behind "Show the question".
+  await page.evaluate(`document.querySelector('#timeline .exercise.collapsed .ex-open')?.click()`);
+  return page;
+}
+const FORM = '#timeline .exercise.pending .ex-form';
+/** A screenshot with the question card in view: the fixture's explanation above it is longer than the window. */
+async function shotCard(page, name) {
+  await page.evaluate(`[...document.querySelectorAll('#timeline .exercise')].at(-1)?.scrollIntoView({ block: 'start' })`);
+  await page.shot(name);
+}
+const formStatus = () => textOf(`${FORM} .form-status`);
+const pickConfidence = (scope) => `${qa(`${scope} .confidence input`)}[3].click()`;
+const PAD_PIXELS = `(async () => { await new Promise((r) => requestAnimationFrame(r)); const c = document.getElementById('pad-canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; })()`;
+async function padStroke(page) {
+  const [x, y, w, h] = await page.evaluate(`(() => { const b = document.getElementById('pad-canvas').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
+  await page.mouse('mouseMoved', x + 0.2 * w, y + 0.5 * h);
+  await page.mouse('mousePressed', x + 0.2 * w, y + 0.5 * h, 1);
+  for (const f of [0.4, 0.6, 0.8]) await page.mouse('mouseMoved', x + f * w, y + (0.4 + f / 5) * h, 1);
+  await page.mouse('mouseReleased', x + 0.8 * w, y + 0.56 * h, 0);
+}
+
+async function questionMulti() {
+  const page = await openQuestion('multi');
+  const form = await page.evaluate(`(() => { const f = ${q(FORM)}; return { legend: f.querySelector('.rows legend').textContent, boxes: [...f.querySelectorAll('.rows input')].map((i) => i.type).join(),
+    answerBox: f.querySelectorAll('textarea').length }; })()`);
+  expect(form.legend === 'Select every one that applies' && form.boxes === 'checkbox,checkbox,checkbox,checkbox' && form.answerBox === 1, `multi form: ${JSON.stringify(form)}`);
+  await shotCard(page, 'question-multi-form');
+
+  // Nothing ticked is not an answer: the card says so and sends nothing.
+  await page.evaluate(pickConfidence(FORM));
+  await page.evaluate(`${q(FORM)}.requestSubmit()`);
+  expect(await page.evaluate(formStatus()) === 'Tick at least one, or pick “I don’t know”.' && (await page.evaluate(argsOf('answer'))).length === 0, 'an empty multi answer was sent, or the card did not say why not');
+
+  // One right option ticked, the other right one missed: partly right, and each option says which it was.
+  await page.evaluate(`${qa(`${FORM} .rows input`)}[0].click()`);
+  await page.evaluate(`${q(FORM)}.requestSubmit()`);
+  await until('the graded options', () => page.evaluate(`${qa('#timeline .exercise .multi-opt .multi-truth')}.length === 4`));
+  const sent = (await page.evaluate(argsOf('answer')))[0].payload;
+  expect(JSON.stringify(sent.answers) === JSON.stringify(['The secant slope settles at one value.']) && sent.confidence === 70 && sent.dontKnow === false && !('answer' in sent),
+    `multi payload: ${JSON.stringify(sent)}`);
+  const graded = await page.evaluate(`({ rows: ${qa('#timeline .exercise .multi-opt')}.map((li) => [li.querySelector('.multi-pick').textContent, li.querySelector('.multi-truth').textContent, li.classList.contains('miss')].join('/')),
+    verdict: ${textOf('#timeline .exercise .verdict')}, feedback: Boolean(${q('#timeline .exercise .feedback')}) })`);
+  expect(graded.rows.join('|') === '☑ Ticked/✓ Right/false|☐ Not ticked/✗ Wrong/false|☐ Not ticked/✓ Right/true|☐ Not ticked/✗ Wrong/false'
+    && graded.verdict === '◐ Partly right.' && graded.feedback, `multi graded: ${JSON.stringify(graded)}`);
+  await shotCard(page, 'question-multi-graded');
+  const errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('question-multi: checkboxes with "Select every one that applies", an empty answer blocked in the card, the payload { answers }, each option shown as ticked or not and right or wrong in words and glyphs, the verdict and the explanation');
+}
+
+async function questionDraw() {
+  let page = await openQuestion('draw');
+  await until('the pad reported to the core', () => page.evaluate(`window.__bridge.scratchPad.reports.at(-1) === true`));
+  const card = await page.evaluate(`(() => { const f = ${q(FORM)}; return { how: f.querySelector('.draw-how').textContent, open: ${shown(`${FORM} .draw-open`)}, none: ${shown(`${FORM} .draw-none`)},
+    submitOff: f.querySelector('button[type=submit]').disabled, boxes: f.querySelectorAll('textarea').length, rubric: Boolean(${q('#timeline .rubric-marks')}),
+    criteria: document.getElementById('timeline').textContent.includes('Vout is marked across') }; })()`);
+  expect(card.how === 'Answer by drawing on Figure 1.' && card.open && !card.none && !card.submitOff && card.boxes === 1 && !card.rubric && !card.criteria, `draw card: ${JSON.stringify(card)}`);
+
+  // No drawing: the card refuses, and nothing is sent.
+  await page.evaluate(pickConfidence(FORM));
+  await page.evaluate(`${q(FORM)}.requestSubmit()`);
+  expect(await page.evaluate(formStatus()) === 'Draw your answer on the scratch pad and send it here, or pick “I don’t know”.' && (await page.evaluate(argsOf('answer'))).length === 0,
+    'a drawing question was submitted without a drawing, or the card did not say why not');
+
+  // The card opens the pad with the question's figure under the strokes; Send goes straight to the answer.
+  await page.evaluate(`${q(`${FORM} .draw-open`)}.click()`);
+  await until('the pad', () => page.evaluate(shown('#pad')));
+  const under = await page.evaluate(`({ bg: document.getElementById('pad-bg').value, drawn: Boolean(document.querySelector('#pad-bg-layer svg')) })`);
+  expect(under.bg === 'A1' && under.drawn, `the figure is not under the pad: ${JSON.stringify(under)}`);
+  await padStroke(page);
+  expect(await page.evaluate(PAD_PIXELS) > 300, 'nothing drew on the pad');
+  await page.evaluate(click('pad-send'));
+  await until('the drawing on the answer', () => page.evaluate(`${qa(`${FORM} .ex-sketch:not([hidden])`)}.length === 1`));
+  expect(await page.evaluate(`${q('#pad-bg-layer svg')} !== null && document.getElementById('pad-undo').disabled === false`), 'sending the drawing lost the figure or the strokes');
+  await shotCard(page, 'question-draw-pad');
+  await page.evaluate(`${q(FORM)}.requestSubmit()`);
+  await until('the marks', () => page.evaluate(`${qa('#timeline .exercise .rubric-mark')}.length === 3`));
+  const sent = (await page.evaluate(argsOf('answer')))[0].payload;
+  expect(sent.sketches?.length === 1 && sent.sketches[0].in === 'answer' && sent.sketches[0].attachment.kind === 'image' && sent.answer === '', `draw payload: ${JSON.stringify(sent)}`);
+  const graded = await page.evaluate(`({ verdict: ${textOf('#timeline .exercise .verdict')}, picture: ${qa('#timeline .exercise .you-sketch')}.length,
+    marks: ${qa('#timeline .exercise .rubric-mark')}.map((li) => li.querySelector('.rubric-mark-head').textContent + '/' + (li.querySelector('.rubric-seen')?.textContent ?? '')) })`);
+  expect(graded.verdict === '◐ Partly right.' && graded.picture === 1
+    && graded.marks[0] === '✓ Met: Vout is marked across the lower resistor/Seen: A bracket labelled Vout beside the lower box.'
+    && graded.marks[1].startsWith('◐ Partly: One current path runs through both resistors/Seen: A line through the upper resistor')
+    && graded.marks[2] === '✗ Missing: Both resistors are labelled/', `draw graded: ${JSON.stringify(graded)}`);
+  await shotCard(page, 'question-draw-graded');
+  let errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // A phone has no pad: the card says so, Submit is off, "I don't know" still works.
+  page = await openQuestion('draw', { width: 390, height: 844, mobile: true });
+  await until('no pad reported to the core', () => page.evaluate(`window.__bridge.scratchPad.reports.at(-1) === false`));
+  const phone = await page.evaluate(`(() => { const f = ${q(FORM)}; return { none: ${shown(`${FORM} .draw-none`)}, text: f.querySelector('.draw-none').textContent, open: ${shown(`${FORM} .draw-open`)},
+    submitOff: f.querySelector('button[type=submit]').disabled, fits: document.documentElement.scrollWidth <= innerWidth }; })()`);
+  expect(phone.none && !phone.open && phone.submitOff && phone.fits
+    && phone.text === 'This question is answered by drawing, and this screen has no scratch pad you can draw on. Open the session on a larger screen, or pick “I don’t know”.', `draw card on a phone: ${JSON.stringify(phone)}`);
+  await shotCard(page, 'question-draw-phone');
+  await page.evaluate(press('I don’t know', FORM));
+  await until('the give-up sent', () => page.evaluate(`${argsOf('answer')}.some((a) => a.payload.dontKnow === true)`));
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // A tablet reached by fingers only: the window is large enough for the pad, but fingers pan it
+  // until Settings → Pen lets them draw, so no drawing question is offered before that.
+  page = await openQuestion('draw', { width: 820, height: 1180, mobile: true });
+  const kept = await page.evaluate(`(() => { const kept = [localStorage.getItem('lh.pen'), localStorage.getItem('lh.pen.seen')];
+    localStorage.removeItem('lh.pen'); localStorage.removeItem('lh.pen.seen'); dispatchEvent(new Event('pen-change')); return kept; })()`);
+  await until('a finger-only tablet reported as no pad', () => page.evaluate(`window.__bridge.scratchPad.reports.at(-1) === false`));
+  expect(await page.evaluate(`${shown(`${FORM} .draw-none`)} && !${shown(`${FORM} .draw-open`)}`), 'a finger-only tablet was offered the pad for a drawing question');
+  await page.evaluate(`localStorage.setItem('lh.pen', JSON.stringify({ inputs: 'all' })); dispatchEvent(new Event('pen-change'))`);
+  await until('finger drawing switched on reported as a pad', () => page.evaluate(`window.__bridge.scratchPad.reports.at(-1) === true`));
+  expect(await page.evaluate(`${shown(`${FORM} .draw-open`)} && !${q(`${FORM} button[type=submit]`)}.disabled`), 'with finger drawing on, the card still had no way to the pad');
+  await page.evaluate(`(() => { const [prefs, seen] = ${JSON.stringify(kept)}; for (const [k, v] of [['lh.pen', prefs], ['lh.pen.seen', seen]]) { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } })()`);
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('question-draw: "Answer by drawing on Figure 1", an answer without a drawing blocked in the card, the pad opened from the card with the figure under the strokes, Send straight to the answer, the payload with the sketch, each criterion with its mark and what was seen only after the verdict; on a phone the no-pad note, Submit off and "I don’t know" still sent; a finger-only tablet has no pad until finger drawing is switched on; the availability reported to the core');
+}
+
+async function practiceCards() {
+  const DECK = '#practice-flow .deck-card';
+  const startDeck = async (opts = {}) => {
+    const page = await openApp('none', { ...PRACTICE, query: `${PRACTICE.query}&cardsGradeMs=1500`, ...opts });
+    await until('the review cue', () => page.evaluate(shown('#review-cue')));
+    await page.evaluate(choose('review-cue-format', 'Cards'));
+    const size = await page.evaluate(`(() => { const s = ${q('#review-cue-format .format-size select')}; return { shown: !s.closest('.format-size').hidden, value: s.value, options: [...s.options].map((o) => o.value).join() }; })()`);
+    expect(size.shown && size.value === '10' && size.options === '5,10,20', `deck size choice: ${JSON.stringify(size)}`);
+    await page.evaluate(click('practise-due'));
+    await until('the deck screen', () => page.evaluate(shown('#practice')));
+    await until('the writing line', () => page.evaluate(`${textOf('#practice-live .writing')} === 'Writing the cards…'`));
+    await until('the first card', () => page.evaluate(shown(DECK)));
+    return page;
+  };
+  const card = (page) => page.evaluate(`(() => { const c = ${q(DECK)}; return { kicker: c.querySelector('.kicker').textContent, input: c.querySelector('.deck-input')?.type ?? null,
+    buttons: [...c.querySelectorAll('button')].map((b) => b.textContent).join('|'), status: c.querySelector('.deck-status')?.textContent ?? null, back: c.querySelector('.deck-back')?.textContent ?? null,
+    you: c.querySelector('.you-text')?.textContent ?? null, shownCards: ${qa(DECK)}.length, focus: document.activeElement?.className ?? '', note: ${note()} }; })()`);
+  const answer = (text) => `(() => { const i = ${q(`${DECK} .deck-input`)}; i.value = ${JSON.stringify(text)}; i.form.requestSubmit(); return true; })()`;
+  const status = (page, text) => until(`the status "${text}"`, () => page.evaluate(`${textOf(`${DECK} .deck-status`)} === ${JSON.stringify(text)}`));
+  const next = async (page, kicker) => {
+    await page.evaluate(press('Next card', DECK));
+    await until(kicker, () => page.evaluate(`${textOf(`${DECK} .kicker`)} === ${JSON.stringify(kicker)} && document.activeElement === ${q(`${DECK} .deck-input`)}`));
+  };
+
+  let page = await startDeck();
+  expect(JSON.stringify(await page.evaluate(argsOf('start_practice'))) === JSON.stringify([{ targets: [], format: 'cards', size: 10 }]), 'start_practice carries the cards format and the size');
+  let c = await card(page);
+  expect(c.kicker === 'Card 1 of 5' && c.input === 'text' && c.buttons === 'Check|I don’t know' && c.back === null && c.shownCards === 1 && c.note === '0 of 5 answered.'
+    && !(await page.evaluate(shown('#composer'))) && !(await page.evaluate(`document.getElementById('practice-flow').textContent.includes('cos x')`)), `the first card: ${JSON.stringify(c)}`);
+  await page.shot('practice-cards-open');
+
+  // An empty answer is not sent.
+  await page.evaluate(answer('   '));
+  expect(await page.evaluate(textOf(`${DECK} .form-status`)) === 'Type an answer, or pick “I don’t know”.' && (await page.evaluate(argsOf('practice_card_answer'))).length === 0, 'an empty card answer was sent');
+
+  // 1: a match (case and the full stop are ignored): the back appears, no coach turn runs.
+  await page.evaluate(answer('Cos X.'));
+  await status(page, 'Matches.');
+  c = await card(page);
+  expect(c.you === 'Cos X.' && /cos x/.test(c.back) && c.buttons === 'Next card' && /deck-next/.test(c.focus) && c.note === '1 of 5 answered.' && !(await page.evaluate(shown('#practice-stop'))),
+    `a matched card: ${JSON.stringify(c)}`);
+  await page.shot('practice-cards-match');
+  await next(page, 'Card 2 of 5');
+
+  // 2: worded differently: the back is shown, the verdict waits for the end of the deck.
+  await page.evaluate(answer('It tends to one'));
+  await status(page, 'Worded differently: it is checked at the end of the deck.');
+  expect(!(await page.evaluate(shown('#practice-stop'))), 'an unmatched card started a coach turn before the deck was answered');
+  await next(page, 'Card 3 of 5');
+
+  // 3: I don't know.
+  await page.evaluate(press('I don’t know', DECK));
+  await status(page, 'Skipped.');
+  expect((await card(page)).you === 'I don’t know.', 'a skipped card does not say so');
+  await next(page, 'Card 4 of 5');
+
+  // 4: an accepted variant matches. 5: the last card, unmatched, ends in Finish.
+  await page.evaluate(answer('chain rule'));
+  await status(page, 'Matches.');
+  await next(page, 'Card 5 of 5');
+  await page.evaluate(answer('wrong: it is x'));
+  await status(page, 'Worded differently: it is checked at the end of the deck.');
+  expect((await card(page)).buttons === 'Finish', 'the last card does not end in Finish');
+  await page.evaluate(press('Finish', DECK));
+  await until('the checking line', () => page.evaluate(`${textOf('#practice-flow .deck-checking')} === 'Checking 2 answers…'`));
+  await page.shot('practice-cards-checking');
+
+  // The review: every card with its verdict in a glyph and a word, the answer given and the back; then the coach's lines.
+  await until('the review', () => page.evaluate(`${qa('#practice-flow .deck-row')}.length === 5 && ${qa('#practice-flow .deck-row .verdict')}.every((v) => !/Not checked/.test(v.textContent))`));
+  await until('the coach’s lines', () => page.evaluate(`document.getElementById('practice-flow').textContent.includes('One to look at again')`));
+  const review = await page.evaluate(`({ verdicts: ${qa('#practice-flow .deck-row .verdict')}.map((v) => v.textContent).join('|'), yours: ${qa('#practice-flow .deck-row')}[4].textContent.includes('You: wrong: it is x'),
+    back: ${qa('#practice-flow .deck-row .deck-back')}.length, note: ${note()}, primary: ${textOf('#practice-primary')}, ask: document.getElementById('prompt-label')?.textContent ?? '' })`);
+  expect(review.verdicts === '✓ Correct.|✓ Correct.|○ Don’t know.|✓ Correct.|✗ Not quite.' && review.yours && review.back === 5 && review.note === 'Deck done.' && review.primary === 'End practice'
+    && review.ask === 'Ask about these cards', `deck review: ${JSON.stringify(review)}`);
+  const calls = await page.evaluate(argsOf('practice_card_answer'));
+  expect(calls.length === 5 && calls[2].dontKnow === true && calls[2].text === '' && calls[0].text === 'Cos X.' && calls.every((a) => a.sessionId && a.problemId), `practice_card_answer calls: ${JSON.stringify(calls)}`);
+  await page.shot('practice-cards-review');
+  let errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // A phone: one column that fits, a field tall enough to tap, and a reopened deck resumes at the first unanswered card.
+  page = await startDeck({ width: 390, height: 844, mobile: true });
+  const phone = await page.evaluate(`(() => { const i = ${q(`${DECK} .deck-input`)}.getBoundingClientRect(); return { fits: document.documentElement.scrollWidth <= innerWidth, tall: i.height >= 44, wide: i.width > 280,
+    pad: ${shown('#practice-pad-toggle')} }; })()`);
+  expect(phone.fits && phone.tall && phone.wide && !phone.pad, `the deck on a phone: ${JSON.stringify(phone)}`);
+  await page.evaluate(answer('cos x'));
+  await status(page, 'Matches.');
+  await page.shot('practice-cards-phone');
+  await page.evaluate(click('practice-back'));
+  await until('Home', () => page.evaluate(shown('#start')));
+  await page.evaluate(`${qa('#session-list .session-open')}.find((b) => /Practice/.test(b.textContent)).click()`);
+  await until('the deck resumed', () => page.evaluate(`${textOf(`${DECK} .kicker`)} === 'Card 2 of 5' && Boolean(${q(`${DECK} .deck-input`)})`));
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('practice-cards: Cards in the chooser with 5/10/20 (10), start_practice { format: cards, size }, one card at a time with a one-line field, an empty answer blocked, a match and a variant match with no coach turn, a different wording left for the end, "I don’t know", focus on Next card then on the next field, Finish, "Checking 2 answers…", the review with verdict, answer and back per card and the coach’s lines; on a phone the deck fits and a reopened deck resumes at the first unanswered card');
+}
+
+async function practiceDraw() {
+  const PROBLEM = '#practice-flow .problem';
+  const page = await openApp('none', { ...PRACTICE, query: `${PRACTICE.query}&practiceDraw=1` });
+  await until('the review cue', () => page.evaluate(shown('#review-cue')));
+  await page.evaluate(choose('review-cue-format', 'One at a time'));
+  await page.evaluate(click('practise-due'));
+  await until('the problem', () => page.evaluate(shown(PROBLEM)));
+  const open = await page.evaluate(`({ kicker: ${textOf(`${PROBLEM} .kicker`)}, how: ${textOf(`${PROBLEM} .draw-how`)}, button: ${shown(`${PROBLEM} .draw-open`)}, none: ${shown(`${PROBLEM} .draw-none`)},
+    help: ${shown(`${PROBLEM} .draw-send`)}, composer: ${shown('#composer')}, rubric: document.getElementById('practice-flow').textContent.includes('A parabola opening upward') })`);
+  expect(open.kicker === 'Problem 1 · Drawing' && open.how === 'Answer by drawing.' && open.button && !open.none && open.help && open.composer && !open.rubric, `the drawing problem: ${JSON.stringify(open)}`);
+
+  // The button opens the pad; the drawing goes with the answer as a chip, then Submit.
+  await page.evaluate(`${q(`${PROBLEM} .draw-open`)}.click()`);
+  await until('the pad', () => page.evaluate(shown('#pad')));
+  await padStroke(page);
+  expect(await page.evaluate(PAD_PIXELS) > 300, 'nothing drew on the pad');
+  await page.evaluate(click('pad-send'));
+  await until('the chip', () => page.evaluate(`document.querySelectorAll('#attach-chips li').length === 1`));
+  await page.shot('practice-draw-open');
+  await page.evaluate(pickConfidence('#practice-answer'));
+  await page.evaluate(type('Here is my sketch.'));
+  await page.evaluate(submit('composer'));
+  await until('the marks', () => page.evaluate(`${qa('#practice-flow .concluded .rubric-mark')}.length === 3`));
+  const sent = (await page.evaluate(argsOf('practice_submit')))[0];
+  expect(sent.attachments?.length === 1 && sent.attachments[0].kind === 'image', `the drawing did not travel with the answer: ${JSON.stringify(sent)}`);
+  const done = await page.evaluate(`({ verdict: ${textOf('#practice-flow .concluded .verdict')}, asked: Boolean(${q(`${PROBLEM} .draw-ask`)}),
+    marks: ${qa('#practice-flow .concluded .rubric-mark')}.map((li) => li.querySelector('.rubric-mark-head').textContent + '/' + (li.querySelector('.rubric-seen')?.textContent ?? '')),
+    twice: ${qa('#practice-flow .concluded .reveal-label')}.filter((l) => l.textContent === 'What a good answer has').length })`);
+  expect(done.verdict === '◐ Partly right.' && !done.asked && done.twice === 0
+    && done.marks[0].startsWith('✓ Met: A parabola opening upward through the origin/Seen: A U-shaped curve')
+    && done.marks[1].startsWith('◐ Partly: A straight line touching the curve at') && done.marks[2].startsWith('✓ Met: Both axes are drawn and named/Seen: Two axes'), `the concluded drawing: ${JSON.stringify(done)}`);
+  await page.shot('practice-draw-concluded');
+  const errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('practice-draw: a drawing problem says "Answer by drawing" with the way to the scratch pad, the drawing travels as a chip with the answer, and the concluded card shows each criterion with its mark and what the coach saw (the rubric not listed twice, and not before the verdict)');
+}
+
+const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase, 'question-multi': questionMulti, 'question-draw': questionDraw, 'practice-cards': practiceCards, 'practice-draw': practiceDraw };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(cases);
 try {
   for (const name of wanted) {

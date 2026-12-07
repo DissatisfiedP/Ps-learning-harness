@@ -273,27 +273,131 @@ function verdictLine(item) {
   return p;
 }
 
+/**
+ * A multiple-response answer, option by option: whether the learner ticked
+ * it and, once graded, whether it is a right one. Words and glyphs say both;
+ * the tint only repeats them.
+ */
+function multiResult(args, answer, graded) {
+  const has = (list, opt) => (list ?? []).includes(opt);
+  const mark = (glyph, text, cls) => {
+    const el = h('span', cls);
+    const g = h('span', 'glyph', `${glyph} `);
+    g.setAttribute('aria-hidden', 'true');
+    el.append(g, document.createTextNode(text));
+    return el;
+  };
+  const ul = h('ul', 'multi-result');
+  for (const opt of args.options) {
+    const ticked = has(answer.answers, opt);
+    const li = h('li', 'multi-opt');
+    li.append(mark(ticked ? '☑' : '☐', ticked ? 'Ticked' : 'Not ticked', 'multi-pick'), richLine('span', 'row-text', opt));
+    if (graded) {
+      // The result names what was missed and what was wrongly ticked.
+      const right = ticked ? !has(answer.wronglyChosen, opt) : has(answer.missed, opt);
+      li.classList.add(ticked === right ? 'ok' : 'miss');
+      li.append(mark(right ? '✓' : '✗', right ? 'Right' : 'Wrong', 'multi-truth'));
+    }
+    ul.append(li);
+  }
+  return ul;
+}
+
+const MARK = {
+  met: { glyph: '✓', text: 'Met' },
+  partly: { glyph: '◐', text: 'Partly' },
+  missing: { glyph: '✗', text: 'Missing' },
+};
+
+/**
+ * A graded drawing's rubric: each committed criterion with its mark (glyph
+ * and word) and what the grader says it saw in the drawing. Shared with
+ * Practice.
+ */
+export function rubricMarks(rubric, marks) {
+  const ul = h('ul', 'rubric-marks');
+  for (const c of rubric ?? []) {
+    const m = (marks ?? []).find((x) => x.id === c.id);
+    if (!m) continue;
+    const li = h('li', `rubric-mark ${m.mark}`);
+    const head = h('p', 'rubric-mark-head');
+    const glyph = h('span', 'glyph', `${MARK[m.mark]?.glyph ?? '•'} `);
+    glyph.setAttribute('aria-hidden', 'true');
+    head.append(glyph, h('span', 'rubric-mark-word', `${MARK[m.mark]?.text ?? m.mark}: `), richLine('span', 'rubric-mark-text', c.criterion));
+    li.append(head);
+    if (m.seen) li.append(h('p', 'rubric-seen', `Seen: ${m.seen}`));
+    ul.append(li);
+  }
+  return ul;
+}
+
 const answerChoice = (args) => args.format === 'choice' && Array.isArray(args.options);
+const answerMulti = (args) => args.format === 'multi' && Array.isArray(args.options);
+const answerDraw = (args) => args.format === 'draw';
+/** A question answered by picking from its options: one (`choice`) or several (`multi`). */
+const picksOptions = (args) => answerChoice(args) || answerMulti(args);
+
+const NO_PAD = 'this screen has no scratch pad you can draw on. Open the session on a larger screen';
+
+/**
+ * The "answer by drawing" part of a drawing question or problem: where to
+ * draw, the button that opens the scratch pad (with `figureId` under the
+ * strokes when the session has that figure) and, on a screen with no pad,
+ * why it can't be answered here. `pad` is `{ open(figureId), available(),
+ * figures() }` from the app; `otherwise` ends the no-pad note. `sync()`
+ * re-reads whether the pad is available.
+ */
+export function drawPrompt(pad, { figureId = null, what = 'question', otherwise = 'pick “I don’t know”' } = {}) {
+  const el = h('div', 'draw-ask');
+  const figure = figureId ? pad?.figures?.().find((f) => f.id === figureId) ?? null : null;
+  const on = figure ? ` on ${figure.title.split(':')[0]}` : '';
+  el.append(h('p', 'draw-how', `Answer by drawing${on}.`));
+  const open = button('Open the scratch pad', 'secondary');
+  open.classList.add('draw-open');
+  open.addEventListener('click', () => pad?.open?.(figure ? figureId : null));
+  const none = h('p', 'draw-none', `This ${what} is answered by drawing, and ${NO_PAD}, or ${otherwise}.`);
+  el.append(open, none);
+  const available = () => Boolean(pad?.available?.());
+  const sync = () => {
+    open.hidden = !available();
+    none.hidden = available();
+  };
+  sync();
+  return { el, open, available, sync };
+}
+
+/** Runs `sync` whenever the pad's availability changes, for as long as `el` is on the page. */
+export function onPadAvailability(el, sync) {
+  const onChange = () => {
+    if (el.isConnected) sync();
+    else window.removeEventListener('pad-availability', onChange);
+  };
+  window.addEventListener('pad-availability', onChange);
+}
 
 /**
  * The answer form. Free recall puts the reasoning first and large (the
  * learner works the question out there) and the answer small below it.
+ * `multi` is a list of checkboxes; `draw` asks for a drawing from the
+ * scratch pad (`ctx.pad`) and takes no typed answer.
  * `reading` returns the desk's "While you read" text, when the card has one.
  */
-function questionForm(item, onAnswer, reading = null) {
+function questionForm(item, onAnswer, reading = null, ctx = {}) {
   const args = item.args;
+  const multi = answerMulti(args);
+  const draw = answerDraw(args);
   const form = h('form', 'ex-form');
   form.noValidate = true;
   let answerInput = null;
   const options = [];
-  if (args.format === 'choice' && Array.isArray(args.options)) {
+  if (picksOptions(args)) {
     const fs = h('fieldset', 'rows');
-    fs.append(h('legend', 'sr-only', 'Choose one'));
+    fs.append(multi ? h('legend', 'rows-legend', 'Select every one that applies') : h('legend', 'sr-only', 'Choose one'));
     const name = nextId('opt');
     for (const opt of args.options) {
       const label = h('label', 'row');
       const r = h('input');
-      r.type = 'radio';
+      r.type = multi ? 'checkbox' : 'radio';
       r.name = name;
       r.value = opt;
       label.append(r, richLine('span', 'row-text', opt));
@@ -304,12 +408,18 @@ function questionForm(item, onAnswer, reading = null) {
     form.append(fs);
   }
   const thinking = textareaField('Your reasoning (optional)', {
-    rows: answerChoice(args) ? 2 : 6,
-    placeholder: answerChoice(args) ? 'How did you get there?' : 'Work it out here.',
+    rows: picksOptions(args) || draw ? 2 : 6,
+    placeholder: picksOptions(args) ? 'How did you get there?' : draw ? 'Anything the drawing doesn’t show.' : 'Work it out here.',
   });
-  const slots = { reasoning: sketchSlot('your reasoning') };
-  if (answerChoice(args)) {
+  const slots = draw ? { answer: sketchSlot('your answer') } : { reasoning: sketchSlot('your reasoning') };
+  let drawing = null;
+  if (picksOptions(args)) {
     form.append(thinking.wrap, slots.reasoning.el);
+  } else if (draw) {
+    // The drawing is the answer: the pad's Send goes straight to its slot.
+    drawing = drawPrompt(ctx.pad, { figureId: args.figure ?? null });
+    drawing.open.dataset.first = '';
+    form.append(drawing.el, thinking.wrap, slots.answer.el);
   } else {
     const f = textareaField('Your answer', { rows: 2, placeholder: 'Your best guess is fine.' });
     answerInput = f.input;
@@ -336,11 +446,31 @@ function questionForm(item, onAnswer, reading = null) {
   form.append(actions, status.el);
 
   const controls = () => [...form.querySelectorAll('input, textarea, button')];
+  if (drawing) {
+    // Without a pad on this screen the question can only be given up on.
+    const sync = () => {
+      drawing.sync();
+      if (!form.classList.contains('sending')) submit.disabled = !drawing.available();
+    };
+    sync();
+    onPadAvailability(form, sync);
+  }
   const send = async (dontKnow) => {
-    const answer = answerInput ? answerInput.value.trim() : (options.find((r) => r.checked)?.value ?? '');
+    const picks = options.filter((r) => r.checked).map((r) => r.value);
+    const answer = multi ? '' : answerInput ? answerInput.value.trim() : (picks[0] ?? '');
     const chosen = confRadios.find((r) => r.checked);
     if (!dontKnow) {
-      if (!answer && !slots.answer?.get()) {
+      if (multi && !picks.length) {
+        status.set('Tick at least one, or pick “I don’t know”.');
+        options[0]?.focus({ preventScroll: true });
+        return;
+      }
+      if (draw && !slots.answer.get()) {
+        status.set('Draw your answer on the scratch pad and send it here, or pick “I don’t know”.');
+        drawing.open.focus({ preventScroll: true });
+        return;
+      }
+      if (!multi && !draw && !answer && !slots.answer?.get()) {
         status.set('Write an answer or pick “I don’t know”.');
         (answerInput ?? options[0])?.focus({ preventScroll: true });
         return;
@@ -351,7 +481,9 @@ function questionForm(item, onAnswer, reading = null) {
         return;
       }
     }
-    const payload = { answer, thinking: thinking.input.value.trim(), dontKnow };
+    const payload = multi
+      ? { answers: dontKnow ? [] : picks, thinking: thinking.input.value.trim(), dontKnow }
+      : { answer, thinking: thinking.input.value.trim(), dontKnow };
     const sketches = Object.entries(slots)
       .filter(([, slot]) => slot.get())
       .map(([on, slot]) => ({ in: on, attachment: slot.get() }));
@@ -361,6 +493,7 @@ function questionForm(item, onAnswer, reading = null) {
     const readingText = reading?.().trim();
     if (readingText) payload.thinkingWhileReading = readingText;
     if (!dontKnow) payload.confidence = Number(chosen.value);
+    form.classList.add('sending');
     controls().forEach((c) => (c.disabled = true));
     status.set('Sending…');
     try {
@@ -368,7 +501,9 @@ function questionForm(item, onAnswer, reading = null) {
       status.set('Sent');
       status.el.focus({ preventScroll: true });
     } catch (err) {
+      form.classList.remove('sending');
       controls().forEach((c) => (c.disabled = false));
+      if (drawing) submit.disabled = !drawing.available();
       status.set(String(err), true);
     }
   };
@@ -485,17 +620,23 @@ export function questionCard(item, { onAnswer, readOnly, ctx = {}, reading = nul
   }
   if (item.answer) {
     const a = item.answer;
-    const answerText = a.answer || (a.dontKnow ? 'I don’t know.' : '');
+    const multi = answerMulti(args);
+    const gaveUp = a.dontKnow ? 'I don’t know.' : '';
+    // A multi answer is shown option by option below, not as one line.
+    const answerText = multi ? gaveUp : a.answer || gaveUp;
     const you = youBlock([
       [answerText, 'you-text'],
       [a.thinkingWhileReading ? `While reading: ${a.thinkingWhileReading}` : '', 'you-meta'],
       [a.thinking ? `Reasoning: ${a.thinking}` : '', 'you-meta'],
       [confidenceLine(a), 'you-meta'],
     ]);
+    if (multi && !a.dontKnow) you.append(multiResult(args, a, Boolean(item.verdict)));
     for (const sketch of a.sketches ?? []) you.append(sketchFigure(sketch));
     block.append(you);
     if (item.verdict) {
       block.append(verdictLine(item));
+      // A drawing's rubric appears with its marks, never before the verdict.
+      if (answerDraw(args) && item.criteria?.length) block.append(rubricMarks(args.rubric, item.criteria));
       if (args.explanation) block.append(prose(args.explanation, 'prose feedback'));
     } else {
       const wait = h('p', 'waiting', 'Waiting for feedback.');
@@ -506,7 +647,7 @@ export function questionCard(item, { onAnswer, readOnly, ctx = {}, reading = nul
   } else if (readOnly) {
     block.append(h('p', 'waiting', 'Not answered.'));
   } else {
-    block.append(questionForm(item, onAnswer, reading));
+    block.append(questionForm(item, onAnswer, reading, ctx));
     if (reading && !item.revealed) collapseUntilReached(block, item);
   }
   return block;

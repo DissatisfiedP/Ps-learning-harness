@@ -1824,3 +1824,37 @@ dialog.proposals h2 { font: 600 var(--fs-h2)/1.3 var(--font-read); }
 }
 .map-math-label .katex { font-size: 1em; }
 @media (forced-colors: active) { .map-math-label { color: CanvasText; } }
+
+/* Question formats: several right options (multi) and an answer that is a drawing (draw). */
+.rows .rows-legend { padding: 0; margin-block-end: var(--s2); font-size: var(--fs-small); color: var(--ink-3); }
+.rows .row input[type="checkbox"] { flex: none; margin: 0; }
+.multi-result { list-style: none; margin: var(--s2) 0 0; padding: 0; }
+.multi-opt { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); padding-block: var(--s2); border-block-start: var(--line); }
+.multi-opt .row-text { flex: 1 1 12em; min-inline-size: 0; }
+.multi-opt .row-text > p { margin: 0; }
+.multi-pick, .multi-truth { flex: none; font-size: var(--fs-small); color: var(--ink-3); }
+.multi-opt.miss .multi-truth { font-weight: 600; color: var(--ink); }
+.draw-ask { margin-block-start: var(--s4); }
+.draw-how { margin: 0 0 var(--s2); }
+.draw-none { margin: 0; font-size: var(--fs-small); color: var(--ink-3); }
+.rubric-marks { list-style: none; margin: var(--s2) 0 var(--s3); padding: 0; }
+.rubric-mark { padding-block: var(--s2); border-block-start: var(--line); }
+.rubric-mark-head { margin: 0; }
+.rubric-mark-word { font-weight: 600; }
+.rubric-mark-text > p { display: inline; margin: 0; }
+.rubric-seen { margin: var(--s1) 0 0; font-size: var(--fs-small); color: var(--ink-3); }
+.draw-send { margin-block-start: var(--s2); }
+
+/* Practice, card deck: one column, one card on screen, sized for a phone first. */
+.format-size { display: inline-flex; align-items: center; }
+.format-size .input { inline-size: auto; min-block-size: 44px; }
+.deck-card .deck-input { inline-size: 100%; min-block-size: 44px; }
+.deck-card .actions .btn { min-block-size: 44px; }
+.deck-back { margin-block-start: var(--s3); }
+.deck-back .reveal-label { margin-block-end: var(--s1); }
+.deck-back .prose > p { margin: 0; }
+.deck-status { margin-block: var(--s3) 0; font-size: var(--fs-small); color: var(--ink-3); }
+.deck-rows { list-style: none; margin: var(--s3) 0 0; padding: 0; }
+.deck-row { padding-block: var(--s4); border-block-start: var(--line); }
+.deck-row .verdict { margin-block-start: 0; }
+.deck-row .statement > p { margin-block: 0 var(--s1); }

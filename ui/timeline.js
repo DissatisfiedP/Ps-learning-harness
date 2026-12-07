@@ -7,7 +7,7 @@
 //   user / assistant  { msg }
 //   notice            { text, error?, branch? }      plan-notice / branch-notice messages
 //   job               { jobId, jobKind, state, question, error, result, brief }   `brief`: a research brief or video notes
-//   question          { callId, args, answer, failed, verdict }
+//   question          { callId, args, answer, failed, verdict, criteria }   `criteria`: a drawing's marks, from `verdict_record`
 //   choice            { callId, args, answer, failed }
 //   divider           { text }                       compaction
 //   section           { sectionId, close, plan }     UI-only, from `phase` ops
@@ -41,6 +41,9 @@ export function createTimeline() {
     lastExercise: null,
     artifacts: new Map(),
     pendingArtifacts: [],
+    // `verdict_record` calls whose result hasn't arrived: what the question
+    // showed before, to put back if the app refuses the verdict.
+    verdictCalls: new Map(),
   };
 }
 
@@ -189,6 +192,15 @@ function applyTool(tl, op) {
   if (op.agent && op.agent !== 'tutor') return null;
   const key = `call:${op.callId}`;
   if (op.result) {
+    const graded = tl.verdictCalls.get(op.callId);
+    if (graded) {
+      tl.verdictCalls.delete(op.callId);
+      if (!op.result.isError) return null;
+      // A refused verdict was never recorded (a drawing's marks didn't give
+      // it, say): the card goes back to what stood before the call.
+      Object.assign(graded.item, graded.before);
+      return { updated: graded.item };
+    }
     const item = tl.byKey.get(key);
     if (!item) return null;
     if (op.result.isError) {
@@ -202,7 +214,7 @@ function applyTool(tl, op) {
   const args = op.args ?? {};
   if (op.name === 'question_ask' || op.name === 'choice_ask') {
     const item = op.name === 'question_ask'
-      ? { kind: 'question', key, callId: op.callId, args, answer: null, failed: null, verdict: null }
+      ? { kind: 'question', key, callId: op.callId, args, answer: null, failed: null, verdict: null, criteria: null }
       : { kind: 'choice', key, callId: op.callId, args, answer: null, failed: null };
     tl.lastExercise = item;
     return add(tl, item);
@@ -210,7 +222,10 @@ function applyTool(tl, op) {
   if (op.name === 'verdict_record') {
     const item = tl.byKey.get(`call:${args.questionId}`);
     if (!item) return null;
+    tl.verdictCalls.set(op.callId, { item, before: { verdict: item.verdict, criteria: item.criteria } });
     item.verdict = args.verdict ?? item.verdict;
+    // A drawing is graded criterion by criterion; the card shows each mark.
+    if (Array.isArray(args.criteria)) item.criteria = args.criteria;
     return { updated: item };
   }
   if (op.name === 'hunt_send') {

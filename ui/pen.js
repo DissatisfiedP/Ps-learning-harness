@@ -106,6 +106,16 @@ export function setPenPref(name, value) {
     // Not persisted; the choice still applies until the window closes.
     fallback = next;
   }
+  announce();
+}
+
+/**
+ * Tells the page that what can draw on this device changed: the "Draw with"
+ * choice, or the first pen seen. The scratch pad re-reads whether it can be
+ * drawn on (`pen-change`).
+ */
+function announce() {
+  window.dispatchEvent(new Event('pen-change'));
 }
 
 /** Whether a pen has touched or hovered over this device's screen. */
@@ -129,6 +139,7 @@ export function watchForPen() {
     } catch {
       // Nothing to remember it with.
     }
+    announce();
     renderDetected();
   };
   document.addEventListener('pointermove', onPen, true);

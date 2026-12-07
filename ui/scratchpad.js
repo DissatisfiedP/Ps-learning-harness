@@ -19,7 +19,7 @@
 
 import { message } from './api.js';
 import { cleanSvg } from './artifacts.js';
-import { penButtons, penPrefs, pointerOf } from './pen.js';
+import { penButtons, penPrefs, penSeen, pointerOf } from './pen.js';
 import { ownTouches } from './zoomguard.js';
 
 const $ = (id) => document.getElementById(id);
@@ -63,6 +63,12 @@ let hooks = null;
 let els = null;
 let wide = null;
 let big = null;
+/** `(any-pointer: fine)`: a mouse, a trackpad or a pen is attached. */
+let fine = null;
+/** `(any-pointer: coarse)`: a touch screen is attached. */
+let coarse = null;
+/** The availability last told to the core; `null` before the first report. */
+let reported = null;
 let isOpen = false;
 let pad = null; // { id, strokes, nextId, bg, bgRect, bgFrame, view: { x, y, z } }
 let history = [];
@@ -1058,6 +1064,49 @@ export function toggle() {
   else open();
 }
 
+/**
+ * Opens the pad from a drawing question. With the id of a figure the session
+ * lists that is not the background yet, that figure goes under the strokes;
+ * the strokes stay. Says whether the pad is open.
+ */
+export function openWithFigure(figureId = null) {
+  open();
+  if (!isOpen) return false;
+  if (figureId && pad.bg !== figureId && figures().some((f) => f.id === figureId)) {
+    pad.bg = figureId;
+    pad.bgRect = null;
+    pad.bgFrame = null;
+    refreshFigures();
+    renderBackground();
+    scheduleSave();
+  }
+  return true;
+}
+
+/**
+ * Whether this screen has a scratch pad the learner can draw on: the window
+ * is large enough for the pad (its own rule) and the screen is not one that
+ * only a finger can reach while fingers don't draw. A screen counts as
+ * finger-only when the webview reports a touch screen and no fine pointer,
+ * no pen was ever seen on this device and Settings → Pen keeps fingers for
+ * panning. A webview that reports no pointer at all counts as drawable: the
+ * pad opens there as it always has. A phone-sized window has no pad.
+ */
+export function padAvailable() {
+  if (!els || !big || !fine || !coarse) return false;
+  const fingerOnly = coarse.matches && !fine.matches && !penSeen() && penPrefs().inputs !== 'all';
+  return big.matches && !fingerOnly;
+}
+
+/** Tells the core (and the open cards, `pad-availability`) when the answer to `padAvailable` changes. */
+function reportAvailable() {
+  const now = padAvailable();
+  if (now === reported) return;
+  reported = now;
+  hooks.report?.(now);
+  window.dispatchEvent(new CustomEvent('pad-availability', { detail: now }));
+}
+
 /** The session was left: save, close, forget which session the pad was on. */
 export function detach() {
   if (!els) return;
@@ -1101,7 +1150,9 @@ function onKey(e) {
  * holds the toggle that applies),
  * `figures()` ([{ id, title, svg }]), `targets()` ([{ id, label }]: where a
  * drawing can go right now), `send(targetId, pngDataUrl, { figure })`
- * (resolves to a short status line) and `canSeeImages()`.
+ * (resolves to a short status line), `canSeeImages()` and `report(available)`
+ * (called at start and whenever `padAvailable()` changes: the core offers a
+ * drawing question only where the pad can be drawn on).
  */
 export function initScratchpad(h) {
   hooks = h;
@@ -1135,6 +1186,8 @@ export function initScratchpad(h) {
   }
   wide = window.matchMedia('(min-width: 900px)');
   big = window.matchMedia('(min-width: 600px) and (min-height: 480px)');
+  fine = window.matchMedia('(any-pointer: fine)');
+  coarse = window.matchMedia('(any-pointer: coarse)');
 
   for (const t of els.toggles) t.addEventListener('click', toggle);
   els.close.addEventListener('click', () => close({ focus: true }));
@@ -1195,7 +1248,14 @@ export function initScratchpad(h) {
     applyMode();
     fit();
   });
-  big.addEventListener('change', refresh);
+  big.addEventListener('change', () => {
+    refresh();
+    reportAvailable();
+  });
+  fine.addEventListener('change', reportAvailable);
+  coarse.addEventListener('change', reportAvailable);
+  window.addEventListener('pen-change', reportAvailable);
+  reportAvailable();
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
   window.addEventListener('pagehide', persist);
 }

@@ -4,9 +4,11 @@
 // once a problem is open (the backend redacts the rest), so nothing here has
 // to hide anything: what `PracticeView` does not carry is not on the screen.
 //
-// Two formats share the screen. A stream poses one problem at a time with
+// Three formats share the screen. A stream poses one problem at a time with
 // feedback after each; a set lists every problem, holds the answers locally
-// and hands them in together, then shows the review problem by problem.
+// and hands them in together, then shows the review problem by problem; a
+// card deck shows one card at a time with a one-line answer, checks each
+// answer without a coach turn (`practice_card_answer`) and ends in a review.
 //
 // The module owns its section (#practice): head, page, the answer card and the
 // desk. The one shared composer (images and files, as in Learn) is moved into the
@@ -15,7 +17,7 @@
 
 import { attachmentList, sketchFigure, sketchSlot } from './attachment.js';
 import { resolveArtifacts } from './artifacts.js';
-import { confidenceField, confidenceLabel } from './cards.js';
+import { confidenceField, confidenceLabel, drawPrompt, onPadAvailability, rubricMarks } from './cards.js';
 import { enhanceLive } from './content.js';
 import { calibrationBlock } from './fieldguide.js';
 import { NUDGE_TEXT, nudgeEl, takeNudge } from './focus.js';
@@ -30,7 +32,37 @@ import { createExamPaper } from './exam.js';
 export const FORMATS = [
   { id: 'stream', label: 'One at a time' },
   { id: 'set', label: 'A set of problems' },
+  { id: 'cards', label: 'Cards' },
 ];
+
+/** How long a card deck can be; the learner picks one next to the format. */
+const CARD_SIZES = [5, 10, 20];
+const SIZE_KEY = 'lh.practice.cards.size';
+
+function storedSize() {
+  try {
+    const n = Number(localStorage.getItem(SIZE_KEY));
+    if (CARD_SIZES.includes(n)) return n;
+  } catch {
+    // Storage is optional; the default stands.
+  }
+  return 10;
+}
+
+let cardSize = storedSize();
+
+/** The size `start_practice` takes for format `id`: a deck's length, nothing for the others. */
+export const practiceSize = (id = format) => (id === 'cards' ? cardSize : null);
+
+function setCardSize(n) {
+  cardSize = n;
+  try {
+    localStorage.setItem(SIZE_KEY, String(n));
+  } catch {
+    // Not remembered; the choosers still agree with each other.
+  }
+  for (const sync of choosers) sync();
+}
 
 const FORMAT_KEY = 'lh.practice.format';
 const choosers = new Set();
@@ -79,7 +111,19 @@ export function formatChooser(host) {
     fs.append(label);
     radios.push(r);
   }
-  const sync = () => radios.forEach((r) => (r.checked = r.value === format));
+  // A deck's length, shown only while Cards is the format.
+  const size = h('label', 'format-size');
+  const select = document.createElement('select');
+  select.className = 'input';
+  for (const n of CARD_SIZES) select.append(new Option(`${n} cards`, String(n)));
+  select.addEventListener('change', () => setCardSize(Number(select.value)));
+  size.append(h('span', 'sr-only', 'How many cards'), select);
+  fs.append(size);
+  const sync = () => {
+    radios.forEach((r) => (r.checked = r.value === format));
+    size.hidden = format !== 'cards';
+    select.value = String(cardSize);
+  };
   choosers.add(sync);
   sync();
   host.append(fs);
@@ -104,7 +148,7 @@ function button(text, className) {
 let uid = 0;
 const nextId = (p) => `${p}-${++uid}`;
 
-const WRITING = new Set(['writing', 'set-writing']);
+const WRITING = new Set(['writing', 'set-writing', 'cards-writing']);
 const VERDICTS = {
   correct: ['✓', 'Correct'],
   partial: ['◐', 'Partly right'],
@@ -119,10 +163,11 @@ const MISS = {
   careless: 'A careless slip.',
   structural: 'The idea itself is off.',
 };
-const TYPE_LABEL = { critique: 'Critique', design: 'Design' };
+const TYPE_LABEL = { critique: 'Critique', design: 'Design', draw: 'Drawing' };
 const BUSY = {
   writing: 'Writing a problem…',
   'set-writing': 'Writing the set…',
+  'cards-writing': 'Writing the cards…',
   other: 'Writing…',
   midway: 'The coach is writing. The reply will appear when it’s finished.',
   slow: 'Still working. You can stop it below.',
@@ -147,6 +192,7 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export function practicePlace(view) {
   if (!view || view.legacy || view.status === 'ended') return null;
   if (view.format === 'set') return view.status === 'set-review' ? 'Practice · set review' : 'Practice · set';
+  if (view.format === 'cards') return view.status === 'cards-review' ? 'Practice · cards review' : 'Practice · cards';
   const n = view.problems.length;
   return n ? `Practice · problem ${n}` : 'Practice';
 }
@@ -274,6 +320,8 @@ export function createPractice(deps) {
       cardKey: '',
       acting: false,
       armTimer: 0,
+      deckShown: null, // the card on screen: it stays up after its answer until the learner moves on
+      deckFocus: false, // the next card built takes the focus (the learner just acted on the deck)
     };
     for (const op of data?.ops ?? []) learnOp(op);
     root.hidden = false;
@@ -331,7 +379,7 @@ export function createPractice(deps) {
         renderBusy();
         renderControls();
         deps.onBusy();
-        if (WRITING.has(s.view?.status ?? 'writing')) announce(s.view?.status === 'set-writing' ? BUSY['set-writing'] : BUSY.writing);
+        if (WRITING.has(s.view?.status ?? 'writing')) announce(BUSY[s.view?.status] ?? BUSY.writing);
         break;
       case 'text':
         if (!s.midway) liveReply().addText(ev.delta);
@@ -453,6 +501,7 @@ export function createPractice(deps) {
     if (v?.legacy) word = 'Read-only';
     else if (v?.status === 'ended') word = 'Practice · ended';
     else if (v?.format === 'set') word = 'Practice · set';
+    else if (v?.format === 'cards') word = 'Practice · cards';
     else if (v?.format === 'exam') word = 'Practice · exam paper';
     dom.word.textContent = word;
     const picked = v?.picked ?? [];
@@ -472,7 +521,8 @@ export function createPractice(deps) {
       reconcile(dom.flow, legacyItems(), s.nodes);
       return;
     }
-    reconcile(dom.flow, v ? (v.format === 'set' ? setItems(v) : streamItems(v)) : [], s.nodes);
+    const items = !v ? [] : v.format === 'set' ? setItems(v) : v.format === 'cards' ? cardItems(v) : streamItems(v);
+    reconcile(dom.flow, items, s.nodes);
   }
 
   const problemOf = (v, id) => v.problems.find((p) => p.problemId === id);
@@ -528,7 +578,8 @@ export function createPractice(deps) {
         if (!p?.statement) return;
         items.push({
           key: `problem:${p.problemId}`,
-          sig: JSON.stringify([p.statement, p.type, p.index, p.result?.retestOf ?? null]),
+          // A drawing problem shows how to answer it only while it is open.
+          sig: JSON.stringify([p.statement, p.type, p.index, p.result?.retestOf ?? null, p.type === 'draw' ? p.status : '']),
           build: () => problemCard(p, v),
         });
       } else if (item.kind === 'concluded') {
@@ -576,6 +627,192 @@ export function createPractice(deps) {
     return withExtras(v, items);
   }
 
+  // ----- the card deck -----
+
+  const cardsOf = (v) => v.problems.filter((p) => p.card);
+  const unanswered = (v) => cardsOf(v).filter((p) => !p.card.answered);
+  const unjudged = (v) => cardsOf(v).filter((p) => p.card.answered && !p.result);
+
+  /**
+   * The card on screen: the one the learner is on (it stays up after its
+   * answer, with the back, until they press Next card or Finish), else the
+   * first card without an answer. That is also where a reload resumes.
+   */
+  function shownCard(v) {
+    const cards = cardsOf(v);
+    const shown = cards.find((p) => p.problemId === s.deckShown) ?? unanswered(v)[0] ?? null;
+    s.deckShown = shown?.problemId ?? null;
+    return shown;
+  }
+
+  function cardItems(v) {
+    const items = [];
+    if (WRITING.has(v.status)) return withExtras(v, items);
+    const shown = v.status === 'ended' ? null : shownCard(v);
+    if (shown) {
+      const rest = unanswered(v).length;
+      items.push({ key: `card:${shown.problemId}`, sig: JSON.stringify([shown, cardsOf(v).length, rest]), build: () => deckCard(shown, v) });
+      return withExtras(v, items);
+    }
+    if (v.status === 'cards-checking') {
+      const n = unjudged(v).length;
+      items.push({ key: 'deck-checking', sig: String(n), build: () => checkingEl(n) });
+      return withExtras(v, items);
+    }
+    items.push({ key: 'deck-review', sig: JSON.stringify(cardsOf(v)), build: () => deckReview(v) });
+    v.feed.forEach((item, i) => {
+      if (item.kind !== 'coach' && item.kind !== 'learner') return;
+      const it = feedItem(item, i);
+      if (it) items.push(it);
+    });
+    return withExtras(v, items);
+  }
+
+  /** What happened to an answered card, in one line. */
+  function cardStatus(p) {
+    if (p.card.gaveUp) return 'Skipped.';
+    if (p.card.matched) return 'Matches.';
+    if (p.result) return `Checked: ${(VERDICTS[p.result.verdict] ?? [, p.result.verdict])[1]}.`;
+    return 'Worded differently: it is checked at the end of the deck.';
+  }
+
+  /** Focus for the deck element just built, when the learner's last act was on the deck. */
+  function deckFocus(el) {
+    if (!s.deckFocus) return;
+    s.deckFocus = false;
+    queueMicrotask(() => el.isConnected && focusQuiet(el));
+  }
+
+  /**
+   * One card. Before its answer: the front, a one-line field, Check and
+   * "I don't know". After: the learner's answer, the back (the core sends it
+   * only now), what the app made of the answer, and the way on.
+   */
+  function deckCard(p, v) {
+    const cards = cardsOf(v);
+    const block = h('section', `exercise problem deck-card${p.card.answered ? '' : ' pending'}`);
+    block.dataset.problem = p.problemId;
+    const k = h('h2', 'kicker', `Card ${cards.indexOf(p) + 1} of ${cards.length}`);
+    k.id = nextId('card');
+    block.setAttribute('aria-labelledby', k.id);
+    block.append(k, prose(p.statement, ctx(), 'prose statement'));
+    if (!p.card.answered) {
+      const form = h('form', 'ex-form deck-form');
+      form.noValidate = true;
+      const field = h('div', 'field');
+      const label = h('label', '', 'Your answer');
+      const input = h('input', 'input deck-input');
+      input.type = 'text';
+      input.id = nextId('card-answer');
+      label.htmlFor = input.id;
+      input.autocomplete = 'off';
+      input.autocapitalize = 'off';
+      input.spellcheck = false;
+      input.enterKeyHint = 'done';
+      input.maxLength = 500;
+      input.dataset.first = '';
+      field.append(label, input);
+      const actions = h('div', 'actions');
+      const check = button('Check', 'primary');
+      check.type = 'submit';
+      const idk = button('I don’t know', 'text');
+      actions.append(check, idk);
+      const status = h('p', 'form-status');
+      status.setAttribute('role', 'status');
+      form.append(field, actions, status);
+      const answer = async (dontKnow) => {
+        const text = input.value.trim();
+        if (!dontKnow && !text) {
+          status.textContent = 'Type an answer, or pick “I don’t know”.';
+          focusQuiet(input);
+          return;
+        }
+        if (s.acting) return;
+        const controls = [input, check, idk];
+        controls.forEach((c) => (c.disabled = true));
+        s.deckShown = p.problemId;
+        s.deckFocus = true;
+        await act('practice_card_answer', { problemId: p.problemId, text: dontKnow ? '' : text, dontKnow }, 'Couldn’t check the card');
+        // Refused: the card is as it was, so its controls come back.
+        if (block.isConnected) {
+          s.deckFocus = false;
+          controls.forEach((c) => (c.disabled = false));
+        }
+      };
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        answer(false);
+      });
+      idk.addEventListener('click', () => answer(true));
+      block.append(form);
+      deckFocus(input);
+      return block;
+    }
+    const you = h('div', 'you');
+    you.append(h('p', 'you-label', 'You'), h('p', 'you-text', p.card.gaveUp ? 'I don’t know.' : p.card.answer ?? ''));
+    const back = h('div', 'deck-back');
+    back.append(h('p', 'reveal-label', 'Answer'), prose(p.card.back ?? '', ctx(), 'prose'));
+    if (p.card.accept?.length) {
+      // A variant can be notation ($\cos x$): rendered like the back, not shown as source.
+      back.append(h('p', 'reveal-label', 'Also accepted'));
+      const ul = h('ul', 'reveal-list');
+      for (const variant of p.card.accept) {
+        const li = h('li');
+        li.append(prose(variant, ctx(), 'prose'));
+        ul.append(li);
+      }
+      back.append(ul);
+    }
+    const status = h('p', 'deck-status', cardStatus(p));
+    status.setAttribute('role', 'status');
+    const last = unanswered(v).length === 0;
+    const next = button(last ? 'Finish' : 'Next card', 'primary');
+    next.classList.add('deck-next');
+    next.addEventListener('click', () => {
+      s.deckShown = null;
+      s.deckFocus = !last;
+      render();
+      if (last) focusQuiet(nextFocus());
+    });
+    const actions = h('div', 'actions');
+    actions.append(next);
+    block.append(you, back, status, actions);
+    deckFocus(next);
+    return block;
+  }
+
+  function checkingEl(n) {
+    const p = h('p', 'writing deck-checking', `Checking ${plural(n, 'answer')}…`);
+    p.setAttribute('role', 'status');
+    return p;
+  }
+
+  /** Every card as a row: the verdict (glyph and word), the front, the learner's answer, the back. */
+  function deckReview(v) {
+    const sec = h('section', 'deck-review');
+    const title = h('h2', 'kicker', 'Your cards');
+    title.id = nextId('deck');
+    sec.setAttribute('aria-labelledby', title.id);
+    const ol = h('ol', 'deck-rows');
+    for (const p of cardsOf(v)) {
+      const li = h('li', 'deck-row');
+      li.dataset.problem = p.problemId;
+      li.append(p.result ? verdictLine(p.result.verdict) : h('p', 'verdict', p.card.answered ? 'Not checked.' : 'Not answered.'));
+      li.append(prose(p.statement, ctx(), 'prose statement'));
+      if (p.card.answered) li.append(h('p', 'you-meta', p.card.gaveUp ? 'You: I don’t know.' : `You: ${p.card.answer ?? ''}`));
+      const answer = p.card.back ?? p.result?.reveal?.finalAnswer ?? '';
+      if (answer) {
+        const back = h('div', 'deck-back');
+        back.append(h('p', 'reveal-label', 'Answer'), prose(answer, ctx(), 'prose'));
+        li.append(back);
+      }
+      if (p.result?.missClass && MISS[p.result.missClass]) li.append(h('p', 'result-miss', `What went wrong: ${MISS[p.result.missClass]}`));
+      ol.append(li);
+    }
+    sec.append(title, ol);
+    return sec;
+  }
+
   // ----- blocks -----
 
   function kickerText(p, v) {
@@ -596,8 +833,21 @@ export function createPractice(deps) {
     return block;
   }
 
+  /** A posed problem. One answered by drawing says so, with the way to the scratch pad, while it is open. */
   function problemCard(p, v) {
-    return exerciseBlock(p, v, false);
+    const block = exerciseBlock(p, v, false);
+    if (p.type === 'draw' && p.status === 'open') {
+      const drawing = drawPrompt(deps.pad, { what: 'problem', otherwise: 'give up on it below' });
+      const help = h('p', 'answer-help draw-send', 'When the drawing is done, send it from the pad “With my answer”, then submit.');
+      const sync = () => {
+        drawing.sync();
+        help.hidden = !drawing.available();
+      };
+      sync();
+      onPadAvailability(block, sync);
+      block.append(drawing.el, help);
+    }
+    return block;
   }
 
   function learnerEl(item) {
@@ -645,6 +895,8 @@ export function createPractice(deps) {
     wrap.append(h('p', 'you-meta result-meta', meta.join(' · ')));
     if (r.missClass && MISS[r.missClass]) wrap.append(h('p', 'result-miss', `What went wrong: ${MISS[r.missClass]}`));
     if (r.misconception) wrap.append(h('p', 'result-miss', `Misconception: ${r.misconception}`));
+    // A drawing: each committed criterion with its mark and what the coach says it saw.
+    if (r.criteria?.length) wrap.append(h('p', 'reveal-label', 'Your drawing, criterion by criterion'), rubricMarks(r.reveal.rubric, r.criteria));
     wrap.append(revealEl(p));
     return wrap;
   }
@@ -676,7 +928,7 @@ export function createPractice(deps) {
       }
       body.append(ul);
     }
-    if (rev.rubric?.length) {
+    if (rev.rubric?.length && !p.result.criteria?.length) {
       body.append(h('p', 'reveal-label', 'What a good answer has'));
       const ul = h('ul', 'reveal-list');
       for (const c of rev.rubric) {
@@ -805,6 +1057,8 @@ export function createPractice(deps) {
   function busyText() {
     if (s.midway) return BUSY.midway;
     const st = s.view?.status;
+    // A deck being checked says so in the flow ("Checking n answers…").
+    if (st === 'cards-checking' && !dom.flow.querySelector('.deck-card')) return '';
     return WRITING.has(st ?? 'writing') ? BUSY[st ?? 'writing'] : BUSY.other;
   }
 
@@ -824,6 +1078,10 @@ export function createPractice(deps) {
       return;
     }
     const text = busyText();
+    if (!text) {
+      removeBusy();
+      return;
+    }
     if (s.busyEl && s.busyKey === text) return;
     removeBusy();
     const p = h('p', 'writing', text);
@@ -843,6 +1101,8 @@ export function createPractice(deps) {
     if (!v || v.legacy || v.status === 'ended' || v.turnRunning || v.format === 'exam') return false;
     if (WRITING.has(v.status)) return true;
     if (v.status === 'set-review') return v.problems.some((p) => !p.result);
+    // Every card is answered and some answers still wait for the coach.
+    if (v.status === 'cards-checking') return true;
     const last = v.feed.at(-1);
     return last?.kind === 'learner' && last.intent !== 'dismiss' && last.intent !== 'set';
   }
@@ -891,6 +1151,7 @@ export function createPractice(deps) {
     const last = v.problems.at(-1)?.problemId ?? '';
     if (v.status === 'concluded') return { key: `ask:${last}`, kind: 'ask', label: 'Ask about this problem' };
     if (v.status === 'set-review') return { key: 'ask:review', kind: 'ask', label: 'Ask about this review' };
+    if (v.status === 'cards-review' && !s.deckShown) return { key: 'ask:deck', kind: 'ask', label: 'Ask about these cards' };
     return null;
   }
 
@@ -986,6 +1247,16 @@ export function createPractice(deps) {
         return { note: BUSY.writing };
       case 'set-writing':
         return { note: BUSY['set-writing'] };
+      case 'cards-writing':
+        return { note: BUSY['cards-writing'] };
+      case 'cards-open': {
+        const n = cardsOf(v).length;
+        return { note: `${n - unanswered(v).length} of ${n} answered.`, secondary: { label: 'End practice', act: 'end', on: ok(can.end) } };
+      }
+      case 'cards-checking':
+        return { note: s.deckShown ? 'All cards answered.' : 'The coach is checking the answers that were worded differently.' };
+      case 'cards-review':
+        return s.deckShown ? { note: 'All cards answered.' } : { note: 'Deck done.', primary: { label: 'End practice', act: 'end', on: ok(can.end) } };
       case 'open': {
         const p = v.problems.find((x) => x.status === 'open');
         const n = p ? p.index + 1 : v.problems.length;
@@ -1167,7 +1438,7 @@ export function createPractice(deps) {
         handIn();
         break;
       case 'again':
-        deps.start({ targets: (v?.picked ?? []).map((p) => p.id), format: v?.format === 'set' ? 'set' : 'stream' });
+        deps.start({ targets: (v?.picked ?? []).map((p) => p.id), format: ['set', 'cards'].includes(v?.format) ? v.format : 'stream' });
         break;
       case 'new':
         deps.start({ targets: [], format: practiceFormat() });
@@ -1200,7 +1471,7 @@ export function createPractice(deps) {
     if (!v) return dom.title;
     if (v.legacy) return dom.primary;
     if (v.status === 'open' && !running()) return document.getElementById('prompt');
-    if (v.status === 'set-open') return dom.flow.querySelector('[data-first]');
+    if (v.status === 'set-open' || v.status === 'cards-open') return dom.flow.querySelector('[data-first]');
     if (v.status === 'ended') return dom.flow.querySelector('.summary-title');
     if (!dom.primary.hidden && !dom.primary.disabled) return dom.primary;
     return dom.title;
@@ -1244,6 +1515,11 @@ export function createPractice(deps) {
       } else if (v.status === 'set-review') {
         say('Handed in. The coach is reviewing.');
         if (lostFocus()) focusQuiet(dom.flow.querySelector('.problem'));
+      } else if (v.status === 'cards-open' && (was === 'cards-writing' || was == null)) {
+        say('The cards are ready.');
+        if (lostFocus()) focusQuiet(nextFocus());
+      } else if (v.status === 'cards-review') {
+        say('Every card is checked.');
       } else if (v.status === 'ended') {
         say('Practice ended.');
         const sum = dom.flow.querySelector('.practice-summary');
