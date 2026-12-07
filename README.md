@@ -24,7 +24,9 @@ by API key or subscription sign-in. Everything it records is plain text files th
    gives hints one rung at a time, and retests a miss in a new form. Problems come one at a
    time, as a set, or as a timed exam paper. Where the model reads images and the screen has a
    scratch pad, the tutor and the coach can also ask for an answer as a drawing and mark it
-   against criteria fixed beforehand.
+   against criteria fixed beforehand. The drawing can be made on a real picture: the tutor or
+   the coach searches the web for one (Wikimedia Commons, or Brave with a key), looks at the
+   candidates, and shows you one with its source and credit to mark, label or correct.
 5. **Review.** Each idea has a memory state (FSRS) computed from your answers. When recall is
    likely to have faded, Home offers it for practice: as a new problem, or in a quick deck of
    cards that are written fresh each time, typed, and never self-graded. Memory state is kept
@@ -134,6 +136,10 @@ need WebKitGTK 4.1 (~840 MB with its dependencies, from cache.nixos.org).
 - A two-finger pinch on a touch screen under WebKitGTK may zoom the whole window.
 - The scratch pad has been tried with one pen only (a Wacom AES pen on Linux), and never with a
   pen that has a flip-over eraser end.
+- Web image search for drawing questions has run against Wikimedia Commons from the search
+  code only (three searches on one day). Brave has not been called, and no model has chosen an
+  image or graded a drawing on one. An image's licence and credit are shown as the service
+  reports them and are not checked.
 - An exam timer does not survive an app restart until the next action in that session.
 - The Map's confidence line and frontier list come from the newest session only, and a
   resource the graph builder attached to the wrong topic cannot be corrected in the UI.

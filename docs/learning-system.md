@@ -984,7 +984,7 @@ Titles, authors and venues confirmed by search on 2026-12-06; what each is cited
 
 1. **`multi` (tutor only).** A multiple-choice question where several options can be right and each is judged on its own. Graded by code against the committed set.
 2. **A card deck (coach only).** Practice format `cards`: 5 to 20 cards, each a cue and a short typed answer, on the ideas FSRS says are fading. Graded against the committed back, by code where the answer matches and by the coach where it does not.
-3. **`draw` (tutor and coach).** The answer is a drawing on the scratch pad, from scratch or (tutor) on a figure the tutor made. The agent commits a rubric with the question and marks each criterion from the picture; code derives the verdict. Offered only when the role's model is not known to lack vision and this screen has a pad that can be drawn on.
+3. **`draw` (tutor and coach).** The answer is a drawing on the scratch pad: from scratch, on a figure the tutor made, or on a real picture from the web that the tutor or the coach looked at and chose (added 2026-12-07, "`draw` on a real picture" below). The agent commits a rubric with the question and marks each criterion from the picture; code derives the verdict. Offered only when the role's model is not known to lack vision and this screen has a pad that can be drawn on.
 
 ### Why the two agents differ
 
@@ -1025,7 +1025,7 @@ Two more formats fall the same way and were already built that way: a **faded wo
   - A drawing question asked on one device can be opened on another with no pad. The card then says so; "I don't know" still works.
   - When the pad goes away between a drawing question and its verdict, no new drawing can be asked for, and the grading call keeps its `criteria` field until that drawing is graded. The agent then grades without the prompt's drawing block, from the tool's description alone. Not exercised with a real model.
 - **An empty drawing cannot be an answer.** The pad refuses to send a board with no strokes, the card refuses to submit without a drawing, and the core refuses a `draw` answer with no picture. "I don't know" needs none.
-- **The coach's version** is a one-at-a-time problem only, drawn from scratch. In a set or an exam paper the grading happens once, at the end, with no exchange in which the learner can contest a misread drawing, so `type: "draw"` is not offered there. The coach may conclude a `draw` problem as correct, partial or wrong only after a submission that carried a picture.
+- **The coach's version** is a one-at-a-time problem only, drawn from scratch or on a web image the coach chose (`figure`, below). In a set or an exam paper the grading happens once, at the end, with no exchange in which the learner can contest a misread drawing, so `type: "draw"` is not offered there. The coach may conclude a `draw` problem as correct, partial or wrong only after a submission that carried a picture.
 
 **What a vision model can and cannot judge in a sketch.** None of this is measured in this harness: no real model has graded a real drawing through this path (`docs/unimplemented.md` §1).
 - On SketchJudge, 1,015 hand-drawn answers to geometry, physics, chart and flowchart questions, the best of sixteen models agreed with expert correct/incorrect labels on 78% and non-expert people on 83%; open models ranged from 53% to 69%, and a coin gives 50% (Su et al. 2026). GPT-4V scored student-drawn science models at three levels with 51% accuracy, and 26% on the drawings experts rated best (Lee & Zhai 2023). Both are other people's tasks and models; neither is a measurement of this grader.
@@ -1034,6 +1034,57 @@ Two more formats fall the same way and were already built that way: a **faded wo
 - The picture sent is the pad's export: dark ink on white, at most 1,568 px on its long side, the writing at about the size it had on the learner's screen (`docs/ui-design.md` §7.2.19). Writing smaller than that is not enlarged.
 - The verdict is derived by code from the model's marks, so code guarantees only that the verdict follows from the marks and that the criteria were fixed first. Whether each mark is right is the model's reading.
 
+### `draw` on a real picture: web image search (2026-12-07)
+
+**Before.** A drawing question could lie on a figure only if the tutor made that figure with a plugin (a circuit, a plot). The coach's drawing problem had no figure. A real picture (a photograph, a scan, a published diagram) reached a lesson only through the `live-search` plugin, which the learner has to switch on, which only the tutor has, and which shows a grid of up to six small images that the model itself never sees.
+
+**Now.** Where the drawing format is offered, the tutor and the coach each have two more tools, and their `draw` prompt blocks say when to use them. The task they are for: find, mark, label or correct something on a real picture.
+
+1. **`image_search { query }`** finds up to four candidates and returns them to the model alone. Each candidate is its picture, sent as an image block after the tool result at no more than 512 px on its longer side, and three lines of text: the caption, the source page and the credit, as the source reports them. The learner is shown nothing: the search writes no artifact, and its tool ops hold text only.
+2. **`image_show { image, hideCaption? }`** takes the id of one candidate and makes it a figure of the session. The figure is an ordinary artifact. Its fallback SVG embeds the image as a `data:` URI (at most 232 KiB, at most 1,024 px on its longer side) on a white ground and prints the source's caption and the credit line under it, so nothing is fetched when the figure is shown again and it syncs with the session like any artifact. The model is then sent the picture as the learner has it. Showing the same image the same way again returns the figure that exists.
+3. **`figure`.** The artifact id goes into `question_ask { format: "draw", figure }` (the tutor, as for a figure it made) or into `problem_commit { type: "draw", figure }` (the coach, new). The app shows a problem's figure under its statement. In both cases the scratch pad opens with the image under the strokes, and the picture sent back holds the image and the strokes.
+
+**Why the agent sees the image before the learner does.** A criterion about a picture ("the mitral valve is circled") names a place in that picture. A caption says what a picture is of. It does not say where a part is, whether the part can be seen at all, or whether the picture prints its own labels and so gives the answer away. So a search hands the pictures to the agent and shows the learner nothing, and the agent gets the chosen picture again at the size the learner gets. The prompt rules that go with it: choose a picture in which what you will ask about is clearly visible; write criteria only about what you can see in the picture you chose, never from its caption alone; take the image's name and labels from its source's caption, not from how it looks; say whose picture it is; set `hideCaption` when the caption would give the answer away. These are prompt text. No code checks that a criterion refers to something visible.
+
+**The gate.** The two tools and their prompt text come from the same value as `draw`: `Harness::draw_available()`, for the tutor while it measures or teaches, for the coach only in a one-at-a-time session. Without it they are absent from the tool list and the prompt. `figure` on `problem_commit` follows the same value. The planner, the researcher and every job have neither tool. The `live-search` plugin is unchanged and still needs the learner's permission; it now shares its search and download code with the core (`crates/harness/src/images.rs`).
+
+**Bounds and what a search costs.**
+- Four candidates per search. Two searches per agent turn, failed ones included; the count starts again with the next turn.
+- One search is one request to the search service and up to eight image downloads (twice the candidates, so that a dead link does not empty the result). With Brave the original image is tried first and its thumbnail after a failure, so up to sixteen. Every download goes through the URL guard (no loopback, private or metadata address, on every redirect), stops at 4 MiB, and is kept only if its bytes are a PNG, JPEG, GIF or WebP.
+- To the model: up to four pictures of at most 512 px per search, and the chosen picture at up to 1,024 px. At the rate `docs/ui-design.md` §7.2.19 uses for Claude (one token per 28 × 28 px) a square candidate is about 330 tokens and a square chosen picture about 1,340; no request was measured **[inference]**. They are sent with every request until the section they were looked at in is done (the tutor) or until the conversation is compacted (the coach), under the rules of a learner's drawing.
+- To the session log: each shown image adds up to 232 KiB, which syncs. A search adds text only.
+- A search that ends with nothing to look at is a tool error that names the cause (no results, or each download and why it failed) and says what to try: other words, or going on without an image.
+
+**Where candidates live between the search and the choice.** In the app's memory, the last 24, each under an id made from a hash of its bytes. Nothing a search found is written to the data repo, so pictures the learner never saw are not stored and not synced. The cost is that candidates do not outlive the process:
+- *The same conversation, replayed.* The search result lists its candidate ids; each request rebuilds the picture blocks from memory. A candidate that has aged out is replaced by a line that says it is no longer held.
+- *The app restarts between the search and the choice*, or *the session is opened on another device.* The candidates are gone. The replay says so for each, and `image_show` refuses the id with the reason and tells the agent to search again. The agent cannot show a picture it was not sent, because an id names exact bytes.
+- *The chosen image* is in the artifact, which is in the session log, so it is there after a restart and on every device, and the agent is sent it from there.
+
+| Alternative | For | Against |
+|---|---|---|
+| Give both agents the `live-search` plugin's image grid | Built | The learner sees every image before the agent has seen any, and the model gets captions only, so it cannot write a criterion about what is in a picture. Up to six images share one figure's bytes, each at most 360 px: too small to draw on. Needs the learner's permission; scoped to the tutor |
+| One tool that searches and shows its first hit | One call | The agent has not looked at what it shows; a first hit can be the wrong view, or print the answer |
+| The choice as a field: `figure` takes a candidate id | One call fewer | `figure` would mean two things. The image could not be shown in the lesson before the question. The rubric would be committed in the same call that first puts the picture at the learner's size in front of anyone |
+| **Two tools: the search returns candidates to the model, `image_show` makes one an artifact** (chosen) | The agent looks first; the result is an ordinary artifact, so `figure`, placement and sync need nothing new | One more tool call, and the pictures in the context |
+| Candidates written to the data repo | They survive a restart and reach other devices | Up to four images per search committed to a synced git history, most of them never shown; needs cleanup |
+| Candidates in a cache folder on this device | They survive a restart | Pictures the learner never saw, on disk; eviction and cleanup to write; still absent on another device |
+| Keep only the link and download again at `image_show` | Nothing is held | The picture behind a link can change between the look and the choice, so the learner could get one the agent never saw; a second download |
+| **Candidates in memory, keyed by a hash of their bytes** (chosen) | Nothing unseen is stored or synced; a stale id is refused and can never show another picture | Lost on restart and on another device: the agent is told and searches again |
+
+**Limits.**
+- **Licences and credit are whatever the service reports, and nothing checks them.** Wikimedia Commons gives an author and a licence name. Brave gives the name of the site and no licence. The figure prints that line and links the source page. Whether an image may be shown under its licence is not decided by code.
+- **Services.** Wikimedia Commons with no key (thumbnails asked for at 1,024 px wide); Brave image search when `BRAVE_API_KEY` is set, falling back to Commons. Brave's thumbnail has one small size, so the original is downloaded when it is under 4 MiB and its host allows it. No other source.
+- **Captions come from the source and can be wrong.** A file name stands in when Commons has no description.
+- **A picture can print its own labels.** Only the agent's look and `hideCaption` stand between a labelled diagram and a "label this" question.
+- A GIF or WebP is kept only when it fits as it is; it is not resized. A transparent PNG that has to be re-encoded is put on white.
+- A figure from a finished section replays as a line of text, so a tutor that asks a drawing question on it in a later section writes the rubric without seeing it. The line says the picture was not sent.
+- The planner, which reads the tutor's conversation, is sent the chosen figure as it is sent any picture of an open section, and a line per candidate.
+- A search's text result (the captions and source pages of all its candidates) is a tool op of the session. In a Learn session the UI is sent tool ops whole and draws nothing for this one; in Practice their contents are blanked before they leave the core. No picture is in either.
+- `image_show` is not counted or capped: a model that shows several candidates in a row adds a figure, and up to 232 KiB, for each.
+- **Nothing here is verified with a real model.** No vision model looked at a candidate or graded strokes on an image (`docs/unimplemented.md` §1). The scripted tests show that the pictures are in the request and that the figure holds the chosen bytes.
+- **Against Wikimedia Commons itself** (2026-12-07, the development machine, from the search code and not through a tool call): "human heart anatomy diagram" returned four images in 6.4 s, each 89 to 125 KiB as embedded, with captions and credits such as "Tvanbr, Public domain"; "common-emitter amplifier circuit" returned three in 11.6 s; a nonsense query returned "no results" in 0.9 s. No download failed. Brave was not called: no key was at hand.
+- The picture sent back was checked to hold the image in Chromium (the UI check) and, once by hand, in WebKitGTK 2.54.1. It was not checked in the macOS, iOS or Android webviews.
+
 ### Built
 
 Built on 2026-12-06 as specified above; the code map and the old-data rules are in `docs/architecture.md` §4.12 and §4.13 ("Built (2026-12-06)"), the screens in `docs/ui-design.md` (§7.2.4 the question block, §7.2.19 the scratch pad, §7.3 the Practice session, §11b the commands). Details the code settled:
@@ -1041,6 +1092,7 @@ Built on 2026-12-06 as specified above; the code map and the old-data rules are 
 - A deck may be ended with cards unanswered; those cards get no outcome. A deck never runs the closing calibration turn.
 - A card answer is at most 500 characters.
 - The coach is reminded twice when it owes a deck, or a deck's grading, and replies without the call; then the turn fails with a message and can be resumed.
+- Web images (2026-12-07): `image_search` and `image_show` are core tools in `crates/harness/src/images.rs`, which also holds the search, download and embedding code the `live-search` and `image-set` plugins use. The code map is in `docs/architecture.md` §4.12 ("Built (2026-12-07)").
 
 ### Decided against
 
@@ -1054,6 +1106,11 @@ Two items of the card deck are also decided against: a second pass over missed c
 - A `draw` question without a rubric is refused before the learner sees it; an answer without a picture is refused; a verdict whose marks do not cover the committed criteria exactly, or which disagrees with them, is refused; the accepted verdict appends an outcome with `grader: "vision"` and a score.
 - A card whose typed answer matches the back concludes as `correct` with no model call; an unmatched answer is never concluded by code; the back is not in anything the UI receives before the card is answered; a card outcome leaves its idea `unpractised`.
 - Sessions and outcome logs written before this change load unchanged.
+- `image_search` and `image_show` are in an agent's tools and prompt exactly when `draw` is, and never in a set, an exam paper, a card deck, or any other agent's.
+- An `image_search` puts the candidate pictures into the model's next request and writes no artifact; no picture is in the session log or in anything the UI is sent until `image_show`.
+- `image_show` makes one artifact whose fallback SVG embeds the chosen image and prints its credit; an id the app does not hold is refused with the reason; the artifact is accepted as the `figure` of a tutor's drawing question and of a coach's drawing problem.
+- A third search in one turn is refused; a search with no usable result is an error that says why.
+- A practice log written before `figure` existed loads; its drawing problems have no figure.
 
 ### Sources
 Read on 2026-12-06. What each is cited for rests on its abstract, except Su et al. 2026, whose results section was read. Kalyuga et al. 2003, Große & Renkl 2007, Bisra et al. 2018, Pan & Rickard 2018, Kang et al. 2007 and Agarwal 2019 are also in §12.

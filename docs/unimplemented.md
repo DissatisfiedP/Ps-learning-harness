@@ -62,6 +62,15 @@ built, except the items below. What remains is mostly **proof**, not code.
   "this screen has a pad that can be drawn on" (not a touch screen without a fine pointer, unless a pen was seen
   or finger drawing is switched on) ran in Chromium only, with the phone and the touch-only tablet emulated; what
   WKWebView, WebKitGTK and the Android WebView report for a pen or a touch-only tablet is unverified.
+- **Web images under a drawing have met no model, and one service** (`docs/learning-system.md` §16, "`draw` on a
+  real picture", added 2026-12-07). The search and download code ran against Wikimedia Commons three times on one
+  day; the tools themselves ran against local servers only. Brave was never called: its answer is parsed from a
+  hand-written sample, so its field names (`thumbnail.src`, `properties.url`) and the size of its thumbnails are
+  unconfirmed. No real vision model looked at a candidate,
+  chose one, wrote a rubric about it or graded strokes on it, so whether a model picks a picture in which the asked
+  part is visible, keeps to what it can see, or notices labels printed on the image is unknown. The picture sent
+  back (strokes over an SVG that embeds a raster `data:` image) was checked in Chromium by the UI check and once by
+  hand in WebKitGTK 2.54.1; WKWebView (macOS, iOS) and the Android WebView are unchecked. Licences are not read.
 
 ## 2. Designed, not built
 
