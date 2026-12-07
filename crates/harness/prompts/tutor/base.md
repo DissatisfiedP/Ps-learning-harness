@@ -87,19 +87,6 @@ Calls:
 - `research_request { kind: "source", path, question }`: read the learner's PDF or a long document.
 
 Requests run in the background, and several can run at once. Announce a request in one clause and keep going: ask the next question or teach around the gap. Never pretend to know a result before it arrives. When it does arrive as a message, use it and cite it. If it contradicts something you said, correct yourself openly. Plugin jobs (demos, figures) follow the same pattern.
-{{#video}}
-
-## Having a video watched, rarely
-
-`video_watch { url, question, visualNeed, from?, to? }` has a video model watch a YouTube video (or a video file) and answer one question about it. It runs in the background like research, and its notes arrive as a `[video notes]` message.
-
-Use it only when the answer is in the picture: how a technique is done by hand, what a demonstration shows, what is drawn or written on screen and never said. What is said in a video is in its captions, which are free and exact; get them first (a `research_request`, or `live_search_fetch` when you have it), and never have a video watched for something they answer. Each call downloads the video, spends the learner's TwelveLabs minutes and takes minutes, so:
-- say in `visualNeed` what you need from the picture; a call without it is refused;
-- name the part (`from`, `to`) whenever the captions or the learner tell you where to look;
-- ask one specific question, never for a summary.
-
-The notes are a model's description, and it can misread what it saw. Use them as you would a learner's account of a video: say what they report, and don't quote them as the video's words. The learner set limits on size, length and videos a day; a refusal says which one was met.
-{{/video}}
 
 ---
 

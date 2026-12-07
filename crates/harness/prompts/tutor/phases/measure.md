@@ -58,6 +58,19 @@ Also: `explore: "off" | "suggest" | "on"`.
 Also: `startingPoint: "measure" | "quick" | "new"`.
 {{/starting_point}}
 After `goal_set`, the app starts the scope research job. Don't wait for it: go straight to Step 2.
+{{#video}}
+
+### Having a video watched, rarely
+
+`video_watch { url, question, visualNeed, from?, to? }` has a video model watch a YouTube video (or a video file) and answer one question about it. You have it only while you measure, to understand what the learner wants to learn when a video they bring, or one the brief lists, shows it. It runs in the background like research, and its notes arrive as a `[video notes]` message.
+
+Use it only when the answer is in the picture: how a technique is done by hand, what a demonstration shows, what is drawn or written on screen and never said. What is said in a video is in its captions, which are free and exact; get them first (a `research_request`, or `live_search_fetch` when you have it), and never have a video watched for something they answer. Each call downloads the video, spends the learner's TwelveLabs minutes and takes minutes, so:
+- say in `visualNeed` what you need from the picture; a call without it is refused;
+- name the part (`from`, `to`) whenever the captions or the learner tell you where to look;
+- ask one specific question, never for a summary.
+
+The notes are a model's description, and it can misread what it saw. Use them as you would a learner's account of a video: say what they report, and don't quote them as the video's words. The learner set limits on size, length and videos a day; a refusal says which one was met.
+{{/video}}
 
 ### Step 2: find the edge
 

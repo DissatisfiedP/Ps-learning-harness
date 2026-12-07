@@ -145,9 +145,11 @@ pub(crate) fn message_send() -> ToolSpec {
     )
 }
 
-/// Have a video model watch a video (`video.rs`), offered to the researcher
-/// and the tutor while a TwelveLabs key is set. `background`: the tutor's,
-/// whose answer arrives later as a message; the researcher waits for its.
+/// Have a video model watch a video (`video.rs`), offered while a
+/// TwelveLabs key is set to the agents that work out what is to be learned:
+/// the tutor while it measures, the planner and the researcher.
+/// `background`: the tutor's, whose answer arrives later as a message; the
+/// planner and the researcher wait for theirs.
 pub(crate) fn video_watch(background: bool) -> ToolSpec {
     let arrives = if background {
         "Returns an acknowledgement; the notes arrive later as a `[video notes]` message, so keep going meanwhile."

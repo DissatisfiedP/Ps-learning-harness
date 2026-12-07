@@ -425,8 +425,9 @@ impl Harness {
             flags.insert("message_send".to_owned());
         }
         // With a TwelveLabs key set, the tutor may have a video watched for
-        // what it shows (`video.rs`), while it measures and teaches.
-        let video = matches!(phase, Phase::Measure | Phase::Teach) && self.video_on();
+        // what it shows (`video.rs`) while it measures: the part of a
+        // session, with planning, where the topic is still being worked out.
+        let video = phase == Phase::Measure && self.video_on();
         if video {
             flags.insert("video".to_owned());
         }
@@ -658,6 +659,11 @@ impl Harness {
         // (architecture §4.26).
         if state.branch.is_some() {
             flags.insert("branch".to_owned());
+        }
+        // With a TwelveLabs key set, the planner may have a video watched
+        // (`jobs.rs::planner_run` gives it the tool on the same condition).
+        if self.video_on() {
+            flags.insert("video".to_owned());
         }
         let mut values = TemplateValues::new();
         values.set(

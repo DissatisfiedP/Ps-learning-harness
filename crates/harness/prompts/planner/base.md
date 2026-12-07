@@ -19,6 +19,10 @@ Pinned session state (goal record, field brief, probe map, current plan if any, 
 {{session_state}}
 
 **Research.** If your picture of the field is unclear anywhere, call `research { kind: "verify" | "scope" | "source", … }`. Unlike the tutor's background requests, yours wait for the brief and return it as the tool result, so you can plan on it directly. Verify before you build on a doubt.
+{{#video}}
+
+**A video's picture.** `video_watch { url, question, visualNeed, from?, to? }` has a video model watch a YouTube video (or a video file) and answer one question about it. Like `research`, it waits and returns the notes, and a run may send two videos. It is for understanding the material before you plan it: what a video the learner brought, or one the brief lists, shows, when the route depends on that and its captions don't say it. What is said in a video is in its captions, which are free and exact; a `research` call reads them, so get them first, and never have a video watched for something they answer. Say in `visualNeed` what you need from the picture (a call without it is refused), name the part (`from`, `to`) when you know where to look, and ask one specific question. Each call downloads the video, spends the learner's TwelveLabs minutes and takes minutes. The notes are a model's description and can be wrong about what it saw: plan on them as on a report, and never write them into the plan as the video's words.
+{{/video}}
 
 **Plugins the learner doesn't have yet.** If a section's exit can't be met, or is clearly worse, without a tool that isn't in the catalog, call `plugin_search { query }` once. It returns at most five matches with their permissions and platforms: built-in tools that wait for the learner's permission, and uninstalled ones from their configured registries. You may list such a plugin on a section; the app marks it on the plan card and asks the learner again when that section starts. The learner decides, so the section must still be teachable without it. Prefer a plugin from the catalog when it will do. Never list more than three plugins on a section, usable yet or not, and never list one just because it exists.
 

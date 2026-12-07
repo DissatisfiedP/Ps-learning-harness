@@ -819,7 +819,12 @@ impl Harness {
         state.learner_state = self.learner_state(&state);
         let mut system = self.compose_planner(&state)?;
         system.push_str(&self.library_prompt(&ops, "planner")?);
-        let tools = tools::planner_tools();
+        let mut tools = tools::planner_tools();
+        if self.video_on() {
+            tools.push(tools::video_watch(false));
+        }
+        // Videos sent to be watched this run, capped as a researcher's are.
+        let mut videos = 0usize;
         let mut messages = replay::conversation_with(
             &ops,
             Some(&self.repo),
@@ -866,7 +871,7 @@ impl Harness {
                         None,
                     )
                 } else {
-                    self.planner_tool(sid, c).await?
+                    self.planner_tool(sid, c, &mut videos).await?
                 };
                 let Exec::Done { content, is_error } = exec else {
                     continue;
@@ -900,6 +905,7 @@ impl Harness {
         self: &Arc<Self>,
         sid: &str,
         call: &ToolCall,
+        videos: &mut usize,
     ) -> Result<(Exec, Option<Option<String>>), Error> {
         let args = &call.arguments;
         let name = call.name.as_str();
@@ -967,6 +973,22 @@ impl Harness {
                 let exec = match self.research_blocking(sid, args).await {
                     Ok(brief) => done(serde_json::to_string_pretty(&brief).unwrap_or_default()),
                     Err(e) => refuse(name, self.redact(&e.to_string())),
+                };
+                Ok((exec, None))
+            }
+            // Offered only with a TwelveLabs key (`planner_run`); the run
+            // waits for the notes, as it waits for a brief.
+            "video_watch" => {
+                if *videos >= MAX_VIDEOS_PER_RUN {
+                    let why = format!(
+                        "{MAX_VIDEOS_PER_RUN} videos were already sent in this run; plan with their notes and the captions"
+                    );
+                    return Ok((refuse(name, why), None));
+                }
+                *videos += 1;
+                let exec = match self.video_watch(args).await {
+                    Ok(notes) => done(notes),
+                    Err(e) => refuse(name, e),
                 };
                 Ok((exec, None))
             }

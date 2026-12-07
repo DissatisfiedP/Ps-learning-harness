@@ -1,6 +1,7 @@
 //! Having a video watched, through the real runtime with a scripted model:
-//! who is offered the tool and when, what a call must carry, how the
-//! tutor's notes arrive, and the researcher's limit per run. No video is
+//! who is offered the tool and when (the tutor while it measures, the
+//! planner and the researcher; never the teaching tutor), what a call must
+//! carry, how the tutor's notes arrive, and the limit per run. No video is
 //! fetched: the links name a host that can't exist (`.invalid`), so every
 //! watch fails at the download, which is as far as these rules go. The
 //! download and the service are tested in `video.rs` and `providers`.
@@ -201,4 +202,60 @@ async fn the_researcher_may_send_two_videos_a_run() {
         "{}",
         result("v3")
     );
+}
+
+/// The tool belongs to working out what is to be learned. The planner has
+/// it, waits for the notes and is held to two videos a run; once the plan
+/// is approved and teaching starts, the tutor has it no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_planner_may_have_a_video_watched_and_the_teaching_tutor_may_not() {
+    let script = Arc::new(Script::default());
+    let release = Arc::new(Semaphore::new(0));
+    let base = serve(Arc::clone(&script), Arc::clone(&release)).await;
+    let (repo, config) = temp_dirs("video-planner");
+    let h = harness(&repo, &config, &base).await;
+    h.save_api_key(ProviderId::Twelvelabs, "tl-test-key")
+        .unwrap();
+    let need = Some("The scope trace is shown, never described.");
+    let planner = vec![
+        Reply::Calls(
+            "",
+            vec![watch("vp1", need), watch("vp2", need), watch("vp3", need)],
+        ),
+        Reply::Calls("", vec![("w1", "plan_write", plan_args(&[]))]),
+    ];
+    let id = session_awaiting_approval(&h, &script, &release, planner).await;
+
+    let has_tool =
+        |request: &serde_json::Value| tool_names(request).contains(&"video_watch".to_owned());
+    let measuring = &script.requests_of("tutor")[0];
+    assert!(has_tool(measuring));
+    let planning = script.requests_of("planner");
+    assert!(has_tool(&planning[0]));
+    assert!(planning[0].to_string().contains("**A video's picture.**"));
+    // The planner's run waited for each watch (they fail at the download)
+    // and planned on; the third was not tried.
+    let result = |call: &str| tool_message(&planning[1], call).unwrap();
+    for call in ["vp1", "vp2"] {
+        assert!(
+            result(call).starts_with("video_watch refused: "),
+            "{}",
+            result(call)
+        );
+        assert!(!result(call).contains("already sent"), "{}", result(call));
+    }
+    assert!(
+        result("vp3").contains("2 videos were already sent in this run"),
+        "{}",
+        result("vp3")
+    );
+
+    script.push("tutor", Reply::Text("Dividers first."));
+    h.approve(&id, vec![]).await.unwrap();
+    h.wait_background(&id).await;
+    let teaching = script.requests_of("tutor").pop().unwrap();
+    assert!(teaching.to_string().contains("# Current phase: teach"));
+    assert!(!has_tool(&teaching));
+    assert!(!teaching.to_string().contains("Having a video watched"));
+    assert!(script.unexpected.lock().unwrap().is_empty());
 }

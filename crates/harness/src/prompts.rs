@@ -1030,11 +1030,12 @@ mod tests {
     }
 
     /// Having a video watched is described only to an agent that has the
-    /// tool (the `video` flag: a TwelveLabs key is set), and only the tutor
-    /// and the researcher ever are: with the flag on, no other agent's
-    /// prompt names it.
+    /// tool (the `video` flag: a TwelveLabs key is set), and only the agents
+    /// that work out what is to be learned ever are: the tutor while it
+    /// measures, the planner and the researcher. With the flag on, no other
+    /// prompt names it, the teaching tutor's included.
     #[test]
-    fn only_the_tutor_and_the_researcher_are_told_about_watching_a_video() {
+    fn only_measuring_planning_and_research_are_told_about_watching_a_video() {
         let without = compose_matrix(&flags());
         for (label, text) in &without {
             assert!(!text.contains("video_watch"), "{label} names the tool");
@@ -1043,7 +1044,9 @@ mod tests {
         for (label, text) in &with {
             assert!(!text.contains("{{"), "{label} left a placeholder");
             let told = text.contains("video_watch");
-            let may = label.starts_with("tutor/") || label == "jobs/researcher";
+            let may = label == "tutor/measure"
+                || label.starts_with("planner/")
+                || label == "jobs/researcher";
             assert_eq!(told, may, "{label}");
             if told {
                 assert!(
