@@ -16,7 +16,7 @@
 // and the Learn desk.
 
 import { attachmentList, sketchFigure, sketchSlot } from './attachment.js';
-import { resolveArtifacts } from './artifacts.js';
+import { artifactFigure, drawableFigures, resolveArtifacts } from './artifacts.js';
 import { confidenceField, confidenceLabel, drawPrompt, onPadAvailability, rubricMarks } from './cards.js';
 import { enhanceLive } from './content.js';
 import { calibrationBlock } from './fieldguide.js';
@@ -578,8 +578,8 @@ export function createPractice(deps) {
         if (!p?.statement) return;
         items.push({
           key: `problem:${p.problemId}`,
-          // A drawing problem shows how to answer it only while it is open.
-          sig: JSON.stringify([p.statement, p.type, p.index, p.result?.retestOf ?? null, p.type === 'draw' ? p.status : '']),
+          // A drawing problem shows how to answer it only while it is open; its figure is drawn once its artifact is known.
+          sig: JSON.stringify([p.statement, p.type, p.index, p.result?.retestOf ?? null, p.type === 'draw' ? p.status : '', p.figure ?? null, p.figure ? s.artifacts.has(p.figure) : null]),
           build: () => problemCard(p, v),
         });
       } else if (item.kind === 'concluded') {
@@ -829,7 +829,12 @@ export function createPractice(deps) {
     const k = h('h2', 'kicker', kickerText(p, v));
     k.id = nextId('prob');
     block.setAttribute('aria-labelledby', k.id);
-    block.append(k, prose(p.statement, ctx(), 'prose statement'));
+    const statement = prose(p.statement, ctx(), 'prose statement');
+    block.append(k, statement);
+    // A drawing problem's figure sits under the statement, unless the statement placed it itself.
+    if (p.figure && ![...statement.querySelectorAll('[data-artifact-id]')].some((f) => f.dataset.artifactId === p.figure)) {
+      block.append(artifactFigure(s.artifacts.get(p.figure), '', ctx()));
+    }
     return block;
   }
 
@@ -837,7 +842,7 @@ export function createPractice(deps) {
   function problemCard(p, v) {
     const block = exerciseBlock(p, v, false);
     if (p.type === 'draw' && p.status === 'open') {
-      const drawing = drawPrompt(deps.pad, { what: 'problem', otherwise: 'give up on it below' });
+      const drawing = drawPrompt(deps.pad, { figureId: p.figure ?? null, what: 'problem', otherwise: 'give up on it below' });
       const help = h('p', 'answer-help draw-send', 'When the drawing is done, send it from the pad “With my answer”, then submit.');
       const sync = () => {
         drawing.sync();
@@ -1589,6 +1594,8 @@ export function createPractice(deps) {
     send,
     stop,
     setTitle,
+    /** The session's figures the scratch pad can draw on: `[{ id, title, svg }]`. */
+    figures: () => (s ? drawableFigures(s.artifacts) : []),
     /** A line in the head's status (a start that was refused, for instance). */
     say: (text) => {
       dom.status.textContent = text ?? '';

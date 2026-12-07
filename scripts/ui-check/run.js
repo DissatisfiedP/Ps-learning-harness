@@ -2885,6 +2885,20 @@ const formStatus = () => textOf(`${FORM} .form-status`);
 const pickConfidence = (scope) => `${qa(`${scope} .confidence input`)}[3].click()`;
 const PAD_PIXELS = `(async () => { await new Promise((r) => requestAnimationFrame(r)); const c = document.getElementById('pad-canvas'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
   let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) n++; return n; })()`;
+/**
+ * In the picture the pad last sent: how many pixels are the red of the mock web image's upper-left chamber
+ * (`webImageArtifact` in fake-tauri.js). The grader only sees strokes on the image if the image is in that picture.
+ */
+const EXPORT_REDS = `(async () => { const png = window.__bridge.log.filter((c) => c.cmd === 'stage_image').at(-1).args.data; const img = new Image(); img.src = png; await img.decode();
+  const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height).data; let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i] - 200) < 12 && Math.abs(d[i + 1] - 50) < 12 && Math.abs(d[i + 2] - 45) < 12) n++; return n; })()`;
+/** A web image figure as the page shows it: the picture, nothing printed inside the SVG, and the caption, credit and source as text under it. */
+const webFigure = (sel) => `(() => { const f = ${q(sel)}; const svg = f?.querySelector('svg'); const cap = f?.querySelector('figcaption');
+  return { image: (svg?.querySelector('image')?.getAttribute('href') ?? '').startsWith('data:image/png;base64,'), printed: svg?.querySelectorAll('text').length ?? -1, wide: Math.round(svg?.getBoundingClientRect().width ?? 0),
+    caption: cap?.querySelector('.artifact-caption')?.textContent ?? '', credit: cap?.textContent ?? '', link: cap?.querySelector('a')?.getAttribute('href') ?? '', size: cap ? parseFloat(getComputedStyle(cap).fontSize) : 0 }; })()`;
+const isWebFigure = (f) => f.image && f.printed === 0 && f.wide >= 300 && f.caption === 'Diagram of the human heart, front view'
+  && f.credit.endsWith('Image: A. Painter, CC BY-SA 4.0 · Source: commons.wikimedia.org') && f.link === 'https://commons.wikimedia.org/wiki/File:Heart_diagram.png' && f.size >= 12;
 async function padStroke(page) {
   const [x, y, w, h] = await page.evaluate(`(() => { const b = document.getElementById('pad-canvas').getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; })()`);
   await page.mouse('mouseMoved', x + 0.2 * w, y + 0.5 * h);
@@ -2963,6 +2977,34 @@ async function questionDraw() {
   expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
   await page.close();
 
+  // A web image the tutor chose: the figure is in the lesson with its caption, credit and source as text,
+  // the card's button puts the image under the strokes, and the picture sent holds the image and the strokes.
+  page = await openQuestion('draw-image');
+  const FIG = '#timeline .artifact-figure[data-artifact-id="A1"]';
+  const web = await page.evaluate(webFigure(FIG));
+  expect(isWebFigure(web) && await page.evaluate(`${textOf(`${FORM} .draw-how`)} === 'Answer by drawing on Figure 1.'`), `the web image in the lesson: ${JSON.stringify(web)}`);
+  await page.evaluate(`${q(FIG)}.scrollIntoView({ block: 'center' })`);
+  await page.shot('question-draw-image-figure');
+  await page.evaluate(`${q(`${FIG} figcaption a`)}.click()`);
+  expect(JSON.stringify(await page.evaluate(argsOf('open_external'))) === JSON.stringify([{ url: 'https://commons.wikimedia.org/wiki/File:Heart_diagram.png' }]), 'the source link did not open in the system browser');
+  await page.evaluate(`${q(`${FORM} .draw-open`)}.click()`);
+  await until('the pad', () => page.evaluate(shown('#pad')));
+  const onImage = await page.evaluate(`({ bg: document.getElementById('pad-bg').value, image: (document.querySelector('#pad-bg-layer svg image')?.getAttribute('href') ?? '').startsWith('data:image/png;base64,') })`);
+  expect(onImage.bg === 'A1' && onImage.image, `the web image is not under the pad: ${JSON.stringify(onImage)}`);
+  await padStroke(page);
+  await page.evaluate(click('pad-send'));
+  await until('the drawing on the answer', () => page.evaluate(`${qa(`${FORM} .ex-sketch:not([hidden])`)}.length === 1`));
+  const reds = await page.evaluate(EXPORT_REDS);
+  expect(reds > 2000, `the picture sent does not hold the web image (${reds} of its red pixels)`);
+  await shotCard(page, 'question-draw-image-pad');
+  await page.evaluate(pickConfidence(FORM));
+  await page.evaluate(`${q(FORM)}.requestSubmit()`);
+  await until('the marks', () => page.evaluate(`${qa('#timeline .exercise .rubric-mark')}.length === 3`));
+  await shotCard(page, 'question-draw-image-graded');
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
   // A phone has no pad: the card says so, Submit is off, "I don't know" still works.
   page = await openQuestion('draw', { width: 390, height: 844, mobile: true });
   await until('no pad reported to the core', () => page.evaluate(`window.__bridge.scratchPad.reports.at(-1) === false`));
@@ -2991,7 +3033,7 @@ async function questionDraw() {
   errors = await page.evaluate('window.__errors');
   expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
   await page.close();
-  console.log('question-draw: "Answer by drawing on Figure 1", an answer without a drawing blocked in the card, the pad opened from the card with the figure under the strokes, Send straight to the answer, the payload with the sketch, each criterion with its mark and what was seen only after the verdict; on a phone the no-pad note, Submit off and "I don’t know" still sent; a finger-only tablet has no pad until finger drawing is switched on; the availability reported to the core');
+  console.log('question-draw: "Answer by drawing on Figure 1", an answer without a drawing blocked in the card, the pad opened from the card with the figure under the strokes, Send straight to the answer, the payload with the sketch, each criterion with its mark and what was seen only after the verdict; a web image shown with its caption, credit and source as text, its link opened outside the app, the image under the strokes and in the picture sent; on a phone the no-pad note, Submit off and "I don’t know" still sent; a finger-only tablet has no pad until finger drawing is switched on; the availability reported to the core');
 }
 
 async function practiceCards() {
@@ -3095,11 +3137,15 @@ async function practiceCards() {
 
 async function practiceDraw() {
   const PROBLEM = '#practice-flow .problem';
-  const page = await openApp('none', { ...PRACTICE, query: `${PRACTICE.query}&practiceDraw=1` });
-  await until('the review cue', () => page.evaluate(shown('#review-cue')));
-  await page.evaluate(choose('review-cue-format', 'One at a time'));
-  await page.evaluate(click('practise-due'));
-  await until('the problem', () => page.evaluate(shown(PROBLEM)));
+  const start = async (kind) => {
+    const p = await openApp('none', { ...PRACTICE, query: `${PRACTICE.query}&practiceDraw=${kind}` });
+    await until('the review cue', () => p.evaluate(shown('#review-cue')));
+    await p.evaluate(choose('review-cue-format', 'One at a time'));
+    await p.evaluate(click('practise-due'));
+    await until('the problem', () => p.evaluate(shown(PROBLEM)));
+    return p;
+  };
+  let page = await start('1');
   const open = await page.evaluate(`({ kicker: ${textOf(`${PROBLEM} .kicker`)}, how: ${textOf(`${PROBLEM} .draw-how`)}, button: ${shown(`${PROBLEM} .draw-open`)}, none: ${shown(`${PROBLEM} .draw-none`)},
     help: ${shown(`${PROBLEM} .draw-send`)}, composer: ${shown('#composer')}, rubric: document.getElementById('practice-flow').textContent.includes('A parabola opening upward') })`);
   expect(open.kicker === 'Problem 1 · Drawing' && open.how === 'Answer by drawing.' && open.button && !open.none && open.help && open.composer && !open.rubric, `the drawing problem: ${JSON.stringify(open)}`);
@@ -3125,10 +3171,46 @@ async function practiceDraw() {
     && done.marks[0].startsWith('✓ Met: A parabola opening upward through the origin/Seen: A U-shaped curve')
     && done.marks[1].startsWith('◐ Partly: A straight line touching the curve at') && done.marks[2].startsWith('✓ Met: Both axes are drawn and named/Seen: Two axes'), `the concluded drawing: ${JSON.stringify(done)}`);
   await page.shot('practice-draw-concluded');
-  const errors = await page.evaluate('window.__errors');
+  let errors = await page.evaluate('window.__errors');
   expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
   await page.close();
-  console.log('practice-draw: a drawing problem says "Answer by drawing" with the way to the scratch pad, the drawing travels as a chip with the answer, and the concluded card shows each criterion with its mark and what the coach saw (the rubric not listed twice, and not before the verdict)');
+
+  // A drawing problem on a web image the coach chose: the image sits under the statement with its caption, credit and source,
+  // the button puts it under the strokes, the picture sent holds it, and it is still there after the verdict and when the session is reopened.
+  page = await start('image');
+  const FIG = `${PROBLEM} .artifact-figure[data-artifact-id="F1"]`;
+  const web = await page.evaluate(webFigure(FIG));
+  const placed = await page.evaluate(`({ how: ${textOf(`${PROBLEM} .draw-how`)}, after: ${q(`${PROBLEM} .statement`)}.compareDocumentPosition(${q(FIG)}) === Node.DOCUMENT_POSITION_FOLLOWING,
+    before: ${q(FIG)}.compareDocumentPosition(${q(`${PROBLEM} .draw-ask`)}) === Node.DOCUMENT_POSITION_FOLLOWING })`);
+  expect(isWebFigure(web) && placed.how === 'Answer by drawing on Figure 1.' && placed.after && placed.before, `the problem's web image: ${JSON.stringify({ web, placed })}`);
+  await page.evaluate(`${q(`${FIG} figcaption a`)}.click()`);
+  expect(JSON.stringify(await page.evaluate(argsOf('open_external'))) === JSON.stringify([{ url: 'https://commons.wikimedia.org/wiki/File:Heart_diagram.png' }]) && await page.evaluate(shown(PROBLEM)),
+    'the source link did not open in the system browser, or took the app’s window with it');
+  await page.evaluate(`${q(`${PROBLEM} .draw-open`)}.click()`);
+  await until('the pad', () => page.evaluate(shown('#pad')));
+  const onImage = await page.evaluate(`({ bg: document.getElementById('pad-bg').value, image: (document.querySelector('#pad-bg-layer svg image')?.getAttribute('href') ?? '').startsWith('data:image/png;base64,') })`);
+  expect(onImage.bg === 'F1' && onImage.image, `the web image is not under the pad: ${JSON.stringify(onImage)}`);
+  await padStroke(page);
+  await page.evaluate(click('pad-send'));
+  await until('the chip', () => page.evaluate(`document.querySelectorAll('#attach-chips li').length === 1`));
+  const reds = await page.evaluate(EXPORT_REDS);
+  expect(reds > 2000, `the picture sent does not hold the web image (${reds} of its red pixels)`);
+  await page.shot('practice-draw-image-open');
+  await page.evaluate(pickConfidence('#practice-answer'));
+  await page.evaluate(type('Circled, with the way out.'));
+  await page.evaluate(submit('composer'));
+  await until('the marks', () => page.evaluate(`${qa('#practice-flow .concluded .rubric-mark')}.length === 3`));
+  expect(isWebFigure(await page.evaluate(webFigure(FIG))) && !(await page.evaluate(`Boolean(${q(`${PROBLEM} .draw-ask`)})`)), 'the concluded problem lost its figure, or still asks for a drawing');
+  await page.shot('practice-draw-image-concluded');
+  await page.evaluate(click('practice-back'));
+  await until('Home', () => page.evaluate(shown('#start')));
+  await page.evaluate(`${qa('#session-list .session-open')}.find((b) => /Practice/.test(b.textContent)).click()`);
+  await until('the reopened problem', () => page.evaluate(shown(PROBLEM)));
+  expect(isWebFigure(await page.evaluate(webFigure(FIG))), 'the reopened session shows the problem without its figure');
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('practice-draw: a drawing problem says "Answer by drawing" with the way to the scratch pad, the drawing travels as a chip with the answer, and the concluded card shows each criterion with its mark and what the coach saw (the rubric not listed twice, and not before the verdict); a problem on a web image shows it under the statement with its caption, credit and source, lays it under the strokes, sends it in the picture, and keeps it after the verdict and on reopening');
 }
 
 const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase, 'question-multi': questionMulti, 'question-draw': questionDraw, 'practice-cards': practiceCards, 'practice-draw': practiceDraw };

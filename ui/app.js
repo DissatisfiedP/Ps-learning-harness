@@ -10,6 +10,7 @@
 // open (resumption cue), and the learner's own actions.
 
 import { available, call, channel, message } from './api.js';
+import { drawableFigures } from './artifacts.js';
 import { initComposer } from './composer.js';
 import { dictate, dictationConfigured, dictationEvent } from './dictation.js';
 import { initScratchpad, detach as padDetach, openWithFigure, padAvailable, refresh as padRefresh } from './scratchpad.js';
@@ -1684,17 +1685,10 @@ function practiseEnded(s) {
 
 // ---------- scratch pad ----------
 
-/** The session's figures that have a picture the pad can draw on. */
+/** The open session's figures that have a picture the pad can draw on (Learn or Practice). */
 function padFigures() {
-  const s = state.current;
-  if (!s) return [];
-  return [...s.tl.artifacts.values()]
-    .filter((op) => /<svg[\s>]/i.test(op.fallbackSvg ?? ''))
-    .map((op, i) => ({
-      id: op.artifactId,
-      title: `Figure ${i + 1}: ${op.data?.title || op.tool || 'figure'}`,
-      svg: op.fallbackSvg,
-    }));
+  if (practice.isOpen()) return practice.figures();
+  return state.current ? drawableFigures(state.current.tl.artifacts) : [];
 }
 
 /** The open question's form, when it takes a sketch. */
@@ -2086,8 +2080,8 @@ const practice = createPractice({
   composerHost,
   onBusy: syncBusy,
   onPadChange: padRefresh,
-  // A drawing problem opens the pad and reads whether this screen has one.
-  pad: { open: openWithFigure, available: padAvailable, figures: () => [] },
+  // A drawing problem opens the pad (with its figure under the strokes) and reads whether this screen has one.
+  pad: { open: openWithFigure, available: padAvailable, figures: padFigures },
   onBack: goHome,
   openSettings,
   start: ({ targets, format }) => startPractice({ targets, format, report: (text) => practice.say(text) }),
@@ -2370,15 +2364,18 @@ function wire() {
   });
   els.continueBtn.addEventListener('click', continueReading);
   els.messages.addEventListener('scroll', scheduleFrame, { passive: true });
-  els.messages.addEventListener('click', (e) => {
+  // A link opens in the system browser, never in the app's own window.
+  const openLinks = (root, report) => root.addEventListener('click', (e) => {
     const a = e.target.closest('a[href]');
     if (!a) return;
     e.preventDefault();
     const url = a.getAttribute('href');
     if (url.startsWith('https://')) {
-      call('open_external', { url }).catch((err) => headStatus(`Couldn’t open the link: ${message(err)}`));
+      call('open_external', { url }).catch((err) => report(`Couldn’t open the link: ${message(err)}`));
     }
   });
+  openLinks(els.messages, headStatus);
+  openLinks(els.practice, (text) => practice.say(text));
   els.planToggle.addEventListener('click', () => openPlanSheet());
   els.planPanel.addEventListener('close', () => {
     const s = state.current;

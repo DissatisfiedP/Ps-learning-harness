@@ -5,8 +5,9 @@
 // Here a slot becomes a `<figure>`: the interactive view when its plugin is
 // installed, otherwise the stored fallback SVG (sanitized with DOMPurify's
 // SVG profile). A figure whose data says `static: true` is only its SVG and
-// never opens the view. An id with no artifact op renders as bracketed alt
-// text.
+// never opens the view. A web image the core showed (`data.image`) gets its
+// caption, credit and source as text under the picture. An id with no
+// artifact op renders as bracketed alt text.
 
 import DOMPurify from './vendor/purify.es.mjs';
 import { getPlugin } from './pluginstore.js';
@@ -55,6 +56,70 @@ function textFigure(alt) {
 }
 
 /**
+ * The session's figures that have a picture the scratch pad can draw on, as
+ * `[{ id, title, svg }]` in the order they were made. `artifacts` is the
+ * session's Map of artifact ops by id.
+ */
+export function drawableFigures(artifacts) {
+  return [...(artifacts?.values() ?? [])]
+    .filter((op) => /<svg[\s>]/i.test(op.fallbackSvg ?? ''))
+    .map((op, i) => ({
+      id: op.artifactId,
+      title: `Figure ${i + 1}: ${op.data?.title || op.tool || 'figure'}`,
+      svg: op.fallbackSvg,
+    }));
+}
+
+/**
+ * A web image an agent chose (`data.image`, crates/harness/src/images.rs).
+ * Its SVG prints the caption and the credit under the picture, at a size
+ * that shrinks with the figure. Here the SVG is cropped to the picture and
+ * the same lines are set as text under it, so they stay readable at any
+ * width: the source's caption (absent when the agent withheld it), whose
+ * image it is, and the page it comes from.
+ */
+function webImageCaption(figure, svg, image) {
+  const picture = svg.querySelector(':scope > image');
+  const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((a) => parseFloat(picture?.getAttribute(a) ?? ''));
+  if ([x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) {
+    svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
+    for (const line of svg.querySelectorAll(':scope > text')) line.remove();
+    // At most one page pixel per figure unit: 800 wide for a landscape
+    // picture, narrower for a tall one, so it never fills a wide column.
+    svg.style.maxWidth = `min(100%, ${w}px)`;
+  }
+  const caption = document.createElement('figcaption');
+  caption.className = 'artifact-credit';
+  if (image.caption) {
+    const text = document.createElement('span');
+    text.className = 'artifact-caption';
+    text.textContent = image.caption;
+    caption.append(text);
+  }
+  const credit = document.createElement('span');
+  credit.textContent = `Image: ${image.credit || 'credit not reported by the source'}`;
+  caption.append(credit);
+  let page = null;
+  try {
+    page = new URL(image.pageUrl);
+  } catch {
+    // No usable source address: the credit stands alone.
+  }
+  if (page) {
+    caption.append(' · Source: ');
+    if (page.protocol === 'https:') {
+      const link = document.createElement('a');
+      link.href = page.href;
+      link.textContent = page.hostname;
+      caption.append(link);
+    } else {
+      caption.append(page.hostname);
+    }
+  }
+  figure.append(caption);
+}
+
+/**
  * Builds the figure for one artifact op and, when possible, upgrades it to
  * the plugin's interactive view. The fallback is visible immediately, and
  * comes back if the view fails to start (`ctx.onViewFail` is then called).
@@ -78,6 +143,7 @@ export function artifactFigure(op, alt, ctx = {}) {
       svg.removeAttribute('height');
       svg.style.maxWidth = '100%';
       svg.style.height = 'auto';
+      if (op.data?.image) webImageCaption(figure, svg, op.data.image);
     }
   } else {
     figure.textContent = alt ? `[${alt}]` : '[Figure]';

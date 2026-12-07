@@ -472,10 +472,40 @@
   // plays a tutor turn that delivers its explanation with `message_send` and
   // opens a question of that role, as a live turn would.
   const readingRole = new URLSearchParams(location.search).get('reading');
-  // `&question=multi|draw` (the `question-multi` and `question-draw` cases):
-  // the check is a multiple-response question, or a drawing question on the
-  // tutor's figure with a committed rubric.
+  // `&question=multi|draw|draw-image` (the `question-multi` and
+  // `question-draw` cases): the check is a multiple-response question, a
+  // drawing question on the tutor's figure with a committed rubric, or a
+  // drawing question on a web image the tutor chose.
   const questionKind = new URLSearchParams(location.search).get('question');
+  /**
+   * A web image an agent chose (`image_show`, crates/harness/src/images.rs)
+   * as the core stores it: an artifact of `core` whose fallback SVG embeds
+   * the picture as a `data:` URI on white, with the source's caption and the
+   * credit printed under it. The picture is made here: four coloured
+   * chambers in a frame, standing in for a diagram of a heart.
+   */
+  function webImageArtifact(artifactId) {
+    const c = document.createElement('canvas');
+    c.width = 640;
+    c.height = 420;
+    const g = c.getContext('2d');
+    g.fillStyle = '#f6f1e7';
+    g.fillRect(0, 0, 640, 420);
+    for (const [fill, x, y, w, h] of [['#c8322d', 120, 70, 170, 130], ['#2d5fc8', 350, 70, 170, 130], ['#8f1f1b', 120, 220, 170, 150], ['#1f3f8f', 350, 220, 170, 150]]) {
+      g.fillStyle = fill;
+      g.fillRect(x, y, w, h);
+    }
+    g.strokeStyle = '#222';
+    g.lineWidth = 4;
+    g.strokeRect(100, 50, 440, 340);
+    const caption = 'Diagram of the human heart, front view';
+    const credit = 'A. Painter, CC BY-SA 4.0';
+    return {
+      op: 'artifact', opId: `o-${artifactId}`, at, artifactId, pluginId: 'core', pluginVersion: '', packageHash: '', tool: 'image_show', input: { image: 'img-1a2b3c4d5e' },
+      data: { static: true, title: caption, image: { caption, pageUrl: 'https://commons.wikimedia.org/wiki/File:Heart_diagram.png', imageUrl: 'https://upload.wikimedia.org/heart.png', credit } },
+      fallbackSvg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 581" width="800" height="581" font-family="sans-serif" font-size="16"><rect x="0" y="0" width="800" height="525" fill="#ffffff"/><image x="0" y="0" width="800" height="525" preserveAspectRatio="xMidYMid meet" href="${c.toDataURL('image/png')}"/><text x="0" y="550" fill="currentColor">${caption}</text><text x="0" y="574" fill="currentColor">Image: ${credit} · commons.wikimedia.org</text></svg>`,
+    };
+  }
   const QUESTIONS = {
     multi: {
       format: 'multi', prompt: 'Which of these are true as the step $h$ shrinks to zero?',
@@ -493,17 +523,37 @@
       ],
       explanation: 'The output is taken across the lower resistor, and the same current runs through both.',
     },
+    'draw-image': {
+      format: 'draw', prompt: 'On the figure, circle the left ventricle and draw an arrow along the way blood leaves it.',
+      answer: 'The lower chamber on the right of the picture is circled; an arrow leaves it upward.', figure: 'A1',
+      rubric: [
+        { id: 'chamber', criterion: 'The lower chamber on the right of the picture is circled', essential: true },
+        { id: 'arrow', criterion: 'An arrow leaves that chamber upward', essential: true },
+        { id: 'label', criterion: 'The circled chamber is named', essential: false },
+      ],
+      explanation: 'The left ventricle is on the right of a front view, and it pumps upward into the aorta.',
+    },
   };
-  const drawMarks = [
-    { id: 'tap', mark: 'met', seen: 'A bracket labelled Vout beside the lower box.' },
-    { id: 'loop', mark: 'partly', seen: 'A line through the upper resistor that stops at the middle node.' },
-    { id: 'labels', mark: 'missing', seen: '' },
-  ];
+  const DRAW_MARKS = {
+    draw: [
+      { id: 'tap', mark: 'met', seen: 'A bracket labelled Vout beside the lower box.' },
+      { id: 'loop', mark: 'partly', seen: 'A line through the upper resistor that stops at the middle node.' },
+      { id: 'labels', mark: 'missing', seen: '' },
+    ],
+    'draw-image': [
+      { id: 'chamber', mark: 'met', seen: 'A loop around the dark blue block at the lower right.' },
+      { id: 'arrow', mark: 'partly', seen: 'A line leaves the block upward; it has no arrowhead.' },
+      { id: 'label', mark: 'missing', seen: '' },
+    ],
+  };
   let answerSeq = 0;
   // Long enough that the question arrives below the fold.
   const readingMessage = ['A derivative is the limit of secant slopes: **shrink the step** and the slope settles.',
-    ...Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: halve the step again and the secant turns a little further towards the tangent.`)].join('\n\n');
+    ...Array.from({ length: 40 }, (_, i) => `Step ${i + 1}: halve the step again and the secant turns a little further towards the tangent.`),
+    // The web image is placed in the message that follows `image_show`, as a live turn places it.
+    ...(questionKind === 'draw-image' ? ['Here is a front view of the heart, from Wikimedia Commons.\n\n![A diagram of the heart](artifact:A1)'] : [])].join('\n\n');
   const readingOps = [
+    ...(questionKind === 'draw-image' ? [webImageArtifact('A1')] : []),
     { op: 'tool', opId: 'o11', at, agent: 'tutor', callId: 'm1', name: 'message_send', args: { message: readingMessage } },
     { op: 'message', opId: 'o12', at, role: 'assistant', tag: 'sent', content: readingMessage },
     { op: 'tool', opId: 'o13', at, agent: 'tutor', callId: 'm1', result: { content: 'Shown to the learner.', isError: false } },
@@ -569,7 +619,7 @@
           sketches: payload.sketches.map((s) => ({ in: s.in, path: s.attachment.path })) });
         if (q.format === 'draw') {
           setTimeout(() => {
-            toolOp('v1', { name: 'verdict_record', args: { questionId: callId, verdict: 'partial', note: 'private', criteria: drawMarks } });
+            toolOp('v1', { name: 'verdict_record', args: { questionId: callId, verdict: 'partial', note: 'private', criteria: DRAW_MARKS[questionKind] } });
             toolOp('v1', { result: { content: 'Verdict recorded.', isError: false } });
           }, 200);
         }
@@ -743,9 +793,10 @@
     await say(S, 'One to look at again: the limit of $\\sin x / x$.');
   }
 
-  // A drawing problem (`&practiceDraw=1`: the first problem of a stream). It
-  // is concluded only by a submission that carries a picture, with one mark
-  // per committed criterion.
+  // A drawing problem (`&practiceDraw=1|image`: the first problem of a
+  // stream). It is concluded only by a submission that carries a picture,
+  // with one mark per committed criterion. With `image` the coach chose a
+  // web image first and committed it as the problem's `figure`.
   const DRAW = {
     statement: 'Sketch $y=x^2$ for $-2\\le x\\le 2$ and draw its tangent at $x=1$.',
     finalAnswer: 'A parabola with a line of slope 2 touching it at $(1, 1)$.',
@@ -759,7 +810,24 @@
       { id: 'tangent', mark: 'partly', seen: 'A line near x = 1 that cuts through the curve.' },
       { id: 'axes', mark: 'met', seen: 'Two axes labelled x and y.' },
     ],
+    feedback: 'The curve is right. Your line cuts through it at $x=1$: a tangent only touches there.',
   };
+  const DRAW_ON = {
+    statement: 'On the diagram, circle the chamber that pumps blood to the body, and draw an arrow along the way the blood leaves it. The diagram is A. Painter’s, from Wikimedia Commons.',
+    finalAnswer: 'The lower chamber on the right of the picture is circled, with an arrow leaving it upward.',
+    rubric: [
+      { id: 'chamber', criterion: 'The lower chamber on the right of the picture is circled', essential: true },
+      { id: 'arrow', criterion: 'An arrow leaves that chamber upward', essential: true },
+      { id: 'label', criterion: 'The circled chamber is named', essential: false },
+    ],
+    criteria: [
+      { id: 'chamber', mark: 'met', seen: 'A loop around the dark blue block at the lower right.' },
+      { id: 'arrow', mark: 'partly', seen: 'A line leaves the block upward; it has no arrowhead.' },
+      { id: 'label', mark: 'met', seen: 'The letters LV beside the loop.' },
+    ],
+    feedback: 'That is the left ventricle. Give the line an arrowhead, so it says which way the blood goes.',
+  };
+  const drawSpec = (p) => (p.figure ? DRAW_ON : DRAW);
 
   function newPractice({ id, format = 'stream', picked = [], size = 3, title = 'Practice' }) {
     const S = {
@@ -788,7 +856,7 @@
     p.status = 'open';
     p.statement = p.retestOf ? entry.retest : entry.statement;
     if (p.type === 'card') p.statement = p.front;
-    if (p.type === 'draw') p.statement = DRAW.statement;
+    if (p.type === 'draw') p.statement = drawSpec(p).statement;
     p.posedAt = stamp();
     S.feed.push({ kind: 'problem', problemId: p.id, at: stamp() });
     emitOp(S, { op: 'practice', event: 'pose', problemId: p.id });
@@ -872,6 +940,7 @@
         problemId: p.id, index: p.index, status: p.status, hints: p.hints,
         ...(S.exam && p.marks ? { marks: p.marks } : {}),
         ...(p.statement ? { statement: p.statement, type: p.type ?? 'standard', answerCheck: p.type ? 'none' : 'passed', posedAt: p.posedAt } : {}),
+        ...(p.statement && p.figure ? { figure: p.figure } : {}),
         ...(p.type === 'card' && p.statement ? { card: cardView(p) } : {}),
         ...(p.result ? { result: p.result } : {}),
       })),
@@ -940,7 +1009,7 @@
     load_session: ({ id }) => {
       if (id === 'L1' && learnFixture) return { ...structuredClone(session), ops: structuredClone(sessionOps) };
       const S = need(id);
-      const ops = S.submitted ? [{ op: 'practice', opId: 'set', at: stamp(), event: 'setSubmit', answers: S.answers }] : [];
+      const ops = [...structuredClone(S.ops), ...(S.submitted ? [{ op: 'practice', opId: 'set', at: stamp(), event: 'setSubmit', answers: S.answers }] : [])];
       return { ...summaryOf(S), messages: structuredClone(S.messages), ops };
     },
     start_practice: async ({ targets = [], format = 'stream', size }) => {
@@ -952,9 +1021,17 @@
       const deck = Math.min(size ?? 10, cardBank.length);
       const planned = format === 'cards' ? Array.from({ length: deck }, (_, i) => addCard(S, i))
         : format === 'set' ? Array.from({ length: S.size }, () => addProblem(S)) : [addProblem(S)];
-      if (format === 'stream' && practiceParams.get('practiceDraw') === '1') planned[0].type = 'draw';
+      const drawKind = format === 'stream' ? practiceParams.get('practiceDraw') : null;
+      if (drawKind) planned[0].type = 'draw';
       await turn(S, async () => {
         await pause(400);
+        if (drawKind === 'image') {
+          // The coach searched, looked and showed one image before committing the problem on it.
+          const figure = webImageArtifact('F1');
+          planned[0].figure = figure.artifactId;
+          S.ops.push(figure);
+          emitOp(S, figure);
+        }
         for (const p of planned) pose(S, p);
       });
       return summaryOf(S);
@@ -979,9 +1056,10 @@
               return;
             }
             conclude(S, open, 'partial');
-            Object.assign(open.result, { missClass: 'execution', rating: 'hard', criteria: DRAW.criteria, score: 83 });
-            open.result.reveal = { ...open.result.reveal, finalAnswer: DRAW.finalAnswer, rubric: DRAW.rubric };
-            await say(S, 'The curve is right. Your line cuts through it at $x=1$: a tangent only touches there.');
+            const spec = drawSpec(open);
+            Object.assign(open.result, { missClass: 'execution', rating: 'hard', criteria: spec.criteria, score: 83 });
+            open.result.reveal = { ...open.result.reveal, finalAnswer: spec.finalAnswer, rubric: spec.rubric };
+            await say(S, spec.feedback);
             return;
           }
           const wrong = /wrong/i.test(text);
