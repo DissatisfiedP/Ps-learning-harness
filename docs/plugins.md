@@ -86,7 +86,7 @@ Parsed with the `toml` crate and validated strictly. **Unknown keys are errors**
 Tools and fragments are scoped per agent:
 
 - `tutor` — the live teaching agent. Plugin tools reach it through the normal tool list, filtered by the section's active plugins.
-- `practice` — accepted by the manifest and live: the coach (`crates/harness/src/practice/coach.rs`) receives the `practice`-scoped tools and `prompts/practice.md` fragments of the plugins that were active when a problem's target was taught (the scheduler records them in the problem's plan: at most three, installed, enabled and on this platform).
+- `practice` — accepted by the manifest and live: the coach (`crates/harness/src/practice/coach.rs`) receives the `practice`-scoped tools and `prompts/practice.md` fragments of the plugins that were active when a problem's target was taught (the scheduler records them in the problem's plan: at most three, installed, enabled and on this platform). One plugin is in play in every practice session that is not a card deck, whatever the ideas were taught with: `live-search` (`coach.rs::SESSION_PLUGINS`), because practice has no planner to list it and its use is tied to no subject. It comes on top of the three, and the learner turning it off removes it.
 - `coach`, `figure-maker`, `demo-builder`, `problem-checker` stay **reserved** names: the loader rejects them (`practice` is the manifest's name for the coach; the checker takes no plugin tools).
 
 ## 3. Entry module (`src/main.luau`)
@@ -784,7 +784,7 @@ Lines and columns are 1-based and columns count characters, not tree-sitter's by
 
 ### `live-search`
 
-Built in, `crates/harness/src/plugins/native/live_search.rs` (assets in `native/live-search/`). Permissions `[net]`; on from the start all the same (§12 *Consent and the Settings row*), until the learner turns it off in Settings. Desktop and mobile. Tutor only.
+Built in, `crates/harness/src/plugins/native/live_search.rs` (assets in `native/live-search/`). Permissions `[net]`; on from the start all the same (§12 *Consent and the Settings row*), until the learner turns it off in Settings. Desktop and mobile. The tutor has all three tools where the plan lists the plugin; the coach has `live_search_images` alone, in every practice session but a card deck (§2.1, `practice`).
 
 | Tool | Returns |
 |---|---|
@@ -797,6 +797,8 @@ Built in, `crates/harness/src/plugins/native/live_search.rs` (assets in `native/
 **Code shared with the core (2026-12-07).** The search, the download and the embedding are in `crates/harness/src/images.rs`, not in the plugin: `Finder::find` (the service chain, the concurrent downloads through the guard, the 4 MiB cap, the type check by content), `encode_fit` and `EMBED_BUDGET` (the 232 KiB budget and the shrink ladder, which the `image-set` plugin also uses for its set images). The plugin asks for a grid (`Fit::grid(count)`: the budget split across `count` images, 360 px, Commons thumbnails at 480 px) and draws its own figure. The core's `image_search` and `image_show` (`docs/learning-system.md` §16, "`draw` on a real picture") call the same `find` with `Fit::SINGLE`: the whole budget for one image, up to 1,024 px. They are not part of this plugin and need no permission of their own: they are offered where a drawing question is. One thing changed for the plugin with the move: a transparent PNG that has to be re-encoded as a JPEG is now put on a white ground (it was black).
 
 The fragment tells the tutor that a snippet is not evidence (fetch first, cite) and to label an image only from its source's caption, never from how it looks. Single facts still go to `research_request` (architecture §4.20).
+
+**For the coach** (added 2026-12-07, the learner's request: the coach should be able to show a picture when no drawing is asked for). `prompts/practice.md` says when to use the image search (a problem or feedback about something the learner has to see), that the coach is sent the captions and not the images, so it asks nothing a caption does not state, and that a caption naming what the problem asks for gives the answer away. The last point is a prompt rule only: the learner reads the captions under the grid, and no code compares them with the problem's target. The coach does not get `live_search_web` or `live_search_fetch`; facts go to `research_request`. For one picture the coach has looked at, to be marked or corrected, there are the core `image_search` and `image_show` where a drawing is on offer (`docs/learning-system.md` §16). `tests/formats_e2e.rs` checks what the coach is offered in a one-at-a-time session, a set and a deck, and with the plugin turned off; no test runs the coach's call against an image service, and no model has used it.
 
 ### `image-set`
 
