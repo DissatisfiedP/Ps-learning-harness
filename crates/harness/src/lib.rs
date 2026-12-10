@@ -136,6 +136,9 @@ pub struct ProviderStatus {
     pub speech: Option<providers::speech::SpeechSpec>,
     /// It watches videos (`video.rs`); its key is set in Settings → Video.
     pub video: bool,
+    /// It searches the web or images (`research-search`); its key is set in Settings →
+    /// Learning, under Search.
+    pub search: bool,
 }
 /// In-memory token usage per role (architecture §4.22). Accumulated as model
 /// calls complete; never persisted (derived, device-local).
@@ -264,6 +267,9 @@ pub struct Harness {
     /// Where web image search goes (`images.rs`): the search services and
     /// the guarded client its downloads use.
     pub(crate) image_finder: Mutex<images::Finder>,
+    /// Search keys saved in Settings, shared with the image finder and the
+    /// live-search plugin.
+    pub(crate) search_keys: research_search::Keys,
     /// The candidates the last image searches found, in memory only.
     pub(crate) image_candidates: images::Held,
     /// Image searches run in the current agent turn, by session.
@@ -295,17 +301,21 @@ impl Harness {
             .build()
             .map_err(|e| Error::Invalid(format!("http client: {e}")))?;
         let web = web::GuardedClient::new().map_err(Error::Invalid)?;
+        let config = config::Config::load(config_dir, Arc::clone(&secrets))?;
+        let search_keys = research_search::Keys::default();
+        set_search_keys(&search_keys, &config);
         let image_finder = images::Finder {
             client: client.clone(),
             web: web.clone(),
             endpoints: Default::default(),
+            keys: search_keys.clone(),
         };
         Ok(Self {
             repo: repo.to_owned(),
             client,
             web,
             store: sessions::Store::new(repo, config_dir),
-            config: Mutex::new(config::Config::load(config_dir, Arc::clone(&secrets))?),
+            config: Mutex::new(config),
             running: Mutex::new(HashMap::new()),
             turns: Mutex::new(HashMap::new()),
             login_cancelled: AtomicBool::new(false),
@@ -337,6 +347,7 @@ impl Harness {
             clock_skew_secs: AtomicI64::new(0),
             scratch_pad: AtomicBool::new(false),
             image_finder: Mutex::new(image_finder),
+            search_keys,
             image_candidates: images::Held::default(),
             image_searches: Mutex::new(HashMap::new()),
         })
@@ -743,6 +754,7 @@ impl Harness {
                     chat: spec.wire.is_some(),
                     speech: id.speech(),
                     video: id.watches_video(),
+                    search: id.searches(),
                 }
             })
             .collect()
@@ -758,11 +770,20 @@ impl Harness {
             Credential::ApiKey {
                 key: key.to_owned(),
             },
-        )
+        )?;
+        self.refresh_search_keys();
+        Ok(())
     }
 
     pub fn remove_credential(&self, provider: ProviderId) -> Result<(), Error> {
-        lock(&self.config).remove_credential(provider)
+        lock(&self.config).remove_credential(provider)?;
+        self.refresh_search_keys();
+        Ok(())
+    }
+
+    /// Hands the saved search keys to everything that searches.
+    fn refresh_search_keys(&self) {
+        set_search_keys(&self.search_keys, &lock(&self.config));
     }
 
     /// Where keys and tokens are kept, for Settings.
@@ -1296,6 +1317,20 @@ pub(crate) fn sanitize_view_state(summary: &str) -> String {
         .collect::<String>()
         .trim()
         .to_owned()
+}
+
+/// The API key saved for `provider` (not the environment's).
+fn saved_api_key(config: &config::Config, provider: ProviderId) -> Option<String> {
+    match config.credentials.get(&provider) {
+        Some(Credential::ApiKey { key }) => Some(key.clone()),
+        _ => None,
+    }
+}
+
+/// Hands the keys saved in Settings to what searches.
+fn set_search_keys(keys: &research_search::Keys, config: &config::Config) {
+    keys.set_brave(saved_api_key(config, ProviderId::Brave));
+    keys.set_serper(saved_api_key(config, ProviderId::Serper));
 }
 
 /// A poisoned lock only means another command panicked mid-update of plain

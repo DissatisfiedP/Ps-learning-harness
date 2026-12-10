@@ -23,6 +23,10 @@ pub enum ProviderId {
     Groq,
     /// Video understanding only (`crate::video`).
     Twelvelabs,
+    /// Google image search only (`research-search`, through serper.dev).
+    Serper,
+    /// Web and image search only (`research-search`).
+    Brave,
 }
 
 /// How the learner connects a provider.
@@ -64,7 +68,7 @@ pub struct ProviderSpec {
 
 /// Every provider serves its models from a listing endpoint; nothing is
 /// hardcoded here. `crate::models` fetches the list (see `docs/models.md`).
-const SPECS: [ProviderSpec; 12] = [
+const SPECS: [ProviderSpec; 14] = [
     ProviderSpec {
         id: ProviderId::Anthropic,
         name: "Anthropic",
@@ -173,10 +177,28 @@ const SPECS: [ProviderSpec; 12] = [
         credential: CredentialKind::ApiKey,
         key_url: Some("https://playground.twelvelabs.io/dashboard/api-key"),
     },
+    ProviderSpec {
+        id: ProviderId::Serper,
+        name: "Serper (Google images)",
+        wire: None,
+        default_base_url: "https://google.serper.dev",
+        env_var: "SERPER_API_KEY",
+        credential: CredentialKind::ApiKey,
+        key_url: Some("https://serper.dev/api-key"),
+    },
+    ProviderSpec {
+        id: ProviderId::Brave,
+        name: "Brave Search",
+        wire: None,
+        default_base_url: "https://api.search.brave.com",
+        env_var: "BRAVE_API_KEY",
+        credential: CredentialKind::ApiKey,
+        key_url: Some("https://brave.com/search/api/"),
+    },
 ];
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 12] = [
+    pub const ALL: [ProviderId; 14] = [
         ProviderId::Anthropic,
         ProviderId::ClaudeCode,
         ProviderId::Openai,
@@ -189,10 +211,19 @@ impl ProviderId {
         ProviderId::Deepgram,
         ProviderId::Groq,
         ProviderId::Twelvelabs,
+        ProviderId::Serper,
+        ProviderId::Brave,
     ];
 
     pub fn spec(self) -> &'static ProviderSpec {
         &SPECS[self as usize]
+    }
+
+    /// This provider searches the web or images for the researcher, the
+    /// live-search plugin and the image tools; its key is set in Settings →
+    /// Learning, under Search.
+    pub fn searches(self) -> bool {
+        matches!(self, ProviderId::Serper | ProviderId::Brave)
     }
 
     pub fn credential_from_env(self) -> Option<Credential> {
@@ -252,7 +283,9 @@ impl ProviderId {
             ProviderId::Workbuddy
             | ProviderId::Deepgram
             | ProviderId::Groq
-            | ProviderId::Twelvelabs => None,
+            | ProviderId::Twelvelabs
+            | ProviderId::Serper
+            | ProviderId::Brave => None,
         }
     }
 
@@ -290,7 +323,8 @@ impl ProviderId {
                 AUTHORIZATION.as_str(),
                 &format!("Token {key}"),
             )?,
-            ProviderId::Twelvelabs => insert(&mut headers, "x-api-key", key)?,
+            ProviderId::Twelvelabs | ProviderId::Serper => insert(&mut headers, "x-api-key", key)?,
+            ProviderId::Brave => insert(&mut headers, "x-subscription-token", key)?,
             _ => insert(
                 &mut headers,
                 AUTHORIZATION.as_str(),

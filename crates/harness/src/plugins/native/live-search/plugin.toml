@@ -29,7 +29,7 @@ entry = "fetch"
 
 [[tool]]
 name = "live_search_images"
-description = "Search images; returns each image's caption, source page and credit as text, plus one figure of the images (with numbered captions) to place for the learner."
+description = "Search images; returns each image's caption, source page and credit as text, plus one figure of the images, with no text under them, to place for the learner. Repeat the call with the same query and count and `captions` (one per image, in the order listed) to draw your own captions under the images; that figure replaces the first."
 agents = ["tutor"]
 input = "schemas/live_search_images.json"
 entry = "images"

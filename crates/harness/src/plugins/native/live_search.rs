@@ -28,13 +28,24 @@ use super::{done, fail, NativeEnv, NativePackage};
 use crate::images::{Fetched, Finder, Fit};
 use crate::plugins::{ArtifactPayload, Plugin, PluginContext, PluginManifest, ToolFuture};
 use crate::web::GuardedClient;
+use crate::lock;
+use crate::sessions::op_id;
 
 /// Web results per search.
 const WEB_RESULTS: usize = 8;
 /// Images per figure: default and most.
 const DEFAULT_IMAGES: usize = 4;
 const MAX_IMAGES: usize = 6;
-const CAPTION_CHARS: usize = 70;
+/// A caption the agent writes wraps onto at most [`CAPTION_MAX_LINES`] lines
+/// of this many characters: a box is 300 units wide and text is 13 units, so
+/// even a wide sans-serif face stays inside the image's own width.
+const CAPTION_LINE_CHARS: usize = 34;
+const CAPTION_MAX_LINES: usize = 4;
+/// Longest caption taken, in characters.
+const CAPTION_MAX_CHARS: usize = 300;
+/// Sessions whose last search stays in memory so a second, captioned call
+/// can reuse its images.
+const HELD_SEARCHES: usize = 8;
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key)
@@ -58,7 +69,7 @@ async fn web(net: &Finder, args: &Value) -> Result<String, String> {
         recency,
         limit: Some(WEB_RESULTS),
     };
-    let resp = research_search::search_at(&net.client, &req, &net.endpoints)
+    let resp = research_search::search_at(&net.client, &req, &net.endpoints, &net.keys)
         .await
         .map_err(|e| format!("search failed: {e}"))?;
     Ok(research_search::format_for_llm(&resp))
@@ -68,16 +79,51 @@ async fn fetch(net: &Finder, args: &Value) -> Result<String, String> {
     crate::web::page_fetch(&net.web, str_arg(args, "url")?).await
 }
 
-/// Search and download up to `count` images for one grid figure: the
-/// figure's embed budget is split across them (`Fit::grid`).
-async fn images(net: &Finder, args: &Value) -> Result<(Vec<Fetched>, Vec<String>), String> {
-    let query = str_arg(args, "query")?;
-    let count = args
-        .get("count")
+fn image_count(args: &Value) -> usize {
+    args.get("count")
         .and_then(Value::as_u64)
         .map_or(DEFAULT_IMAGES, |c| c as usize)
-        .clamp(1, MAX_IMAGES);
-    net.find(query, count, Fit::grid(count)).await
+        .clamp(1, MAX_IMAGES)
+}
+
+/// The agent's captions, one per image in the order the figure shows them;
+/// none (or all empty) means no text under the images.
+fn captions_arg(args: &Value) -> Result<Vec<String>, String> {
+    let Some(list) = args.get("captions") else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .ok_or("`captions` is a list of strings, one per image")?;
+    if list.len() > MAX_IMAGES {
+        return Err(format!("at most {MAX_IMAGES} captions"));
+    }
+    let captions = list
+        .iter()
+        .map(|c| {
+            c.as_str()
+                .map(|s| clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), CAPTION_MAX_CHARS))
+                .ok_or("`captions` is a list of strings, one per image")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(if captions.iter().all(String::is_empty) {
+        Vec::new()
+    } else {
+        captions
+    })
+}
+
+/// One search kept for the session: the images a captioned second call
+/// draws again without searching.
+#[derive(Clone)]
+struct Searched {
+    query: String,
+    count: usize,
+    /// Marks the figures of one search: the captioned one replaces the plain
+    /// one on screen (`ui/artifacts.js`).
+    token: String,
+    shown: Vec<Fetched>,
+    failed: Vec<String>,
 }
 
 fn esc(s: &str) -> String {
@@ -94,43 +140,95 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-/// The figure: images two per row in fixed boxes, each with its number and
-/// a shortened caption underneath.
-pub fn figure(shown: &[Fetched]) -> String {
+/// `text` broken at spaces into at most [`CAPTION_MAX_LINES`] lines of
+/// [`CAPTION_LINE_CHARS`] characters. What does not fit ends the last line
+/// in "…".
+fn wrap_caption(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut cut = false;
+    for word in text.split_whitespace() {
+        let word = if word.chars().count() > CAPTION_LINE_CHARS {
+            clip(word, CAPTION_LINE_CHARS - 1)
+        } else {
+            word.to_owned()
+        };
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > CAPTION_LINE_CHARS {
+            lines.push(std::mem::take(&mut line));
+            if lines.len() == CAPTION_MAX_LINES {
+                cut = true;
+                break;
+            }
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    if cut {
+        if let Some(last) = lines.last_mut() {
+            *last = clip(last, CAPTION_LINE_CHARS - 1);
+            if !last.ends_with('…') {
+                last.push('…');
+            }
+        }
+    }
+    lines
+}
+
+/// The figure: images two per row in fixed boxes. The source's own captions
+/// are not drawn (they are metadata, often a catalogue field name and a
+/// truncated title); only what the agent wrote is, wrapped to the image's
+/// width, under that image.
+pub fn figure(shown: &[Fetched], captions: &[String]) -> String {
     const BOX_W: usize = 300;
     const BOX_H: usize = 220;
-    const CELL_H: usize = BOX_H + 34;
+    const LINE_H: usize = 17;
+    let wrapped: Vec<Vec<String>> = (0..shown.len())
+        .map(|i| captions.get(i).map_or_else(Vec::new, |c| wrap_caption(c)))
+        .collect();
     let cols = shown.len().min(2);
     let rows = shown.len().div_ceil(2);
+    let mut tops = Vec::with_capacity(rows);
+    let mut bottom = 10;
+    for r in 0..rows {
+        tops.push(bottom);
+        let lines = wrapped.iter().skip(r * 2).take(2).map(Vec::len).max().unwrap_or(0);
+        bottom += BOX_H + 10 + if lines > 0 { 6 + LINE_H * lines } else { 0 };
+    }
     let width = 10 + cols * (BOX_W + 10);
-    let height = 10 + rows * CELL_H;
     let mut svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" font-family="sans-serif" font-size="13">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {bottom}" width="{width}" height="{bottom}" font-family="sans-serif" font-size="13">"#
     );
     for (i, s) in shown.iter().enumerate() {
         let x = 10 + (i % 2) * (BOX_W + 10);
-        let y = 10 + (i / 2) * CELL_H;
+        let y = tops[i / 2];
         let _ = write!(
             svg,
             r#"<image x="{x}" y="{y}" width="{BOX_W}" height="{BOX_H}" preserveAspectRatio="xMidYMid meet" href="{}"/>"#,
             esc(&s.data_uri)
         );
-        let _ = write!(
-            svg,
-            r#"<text x="{x}" y="{}" fill="currentColor">{}. {}</text>"#,
-            y + BOX_H + 20,
-            i + 1,
-            esc(&clip(&s.source.caption, CAPTION_CHARS))
-        );
+        for (n, line) in wrapped[i].iter().enumerate() {
+            let _ = write!(
+                svg,
+                r#"<text x="{x}" y="{}" fill="currentColor">{}</text>"#,
+                y + BOX_H + 17 + n * LINE_H,
+                esc(line)
+            );
+        }
     }
     svg.push_str("</svg>");
     svg
 }
 
-/// What the model reads: one numbered entry per image.
-pub fn listing(query: &str, shown: &[Fetched], failed: &[String]) -> String {
+/// What the model reads: one entry per image, in the order the figure shows
+/// them (the figure itself carries no numbers), and the captions it drew.
+pub fn listing(query: &str, shown: &[Fetched], failed: &[String], captions: &[String]) -> String {
     let mut out = format!(
-        "{} image(s) for \"{query}\", numbered as in the figure:\n",
+        "{} image(s) for \"{query}\", in the order the figure shows them (left to right, top to bottom):\n",
         shown.len()
     );
     for (i, s) in shown.iter().enumerate() {
@@ -148,18 +246,30 @@ pub fn listing(query: &str, shown: &[Fetched], failed: &[String]) -> String {
     if !failed.is_empty() {
         let _ = writeln!(out, "Skipped (download failed): {}", failed.join("; "));
     }
+    if captions.is_empty() {
+        out.push_str("The figure has no text under the images. To add your own captions, call again with the same query and count and `captions`: the images are not searched again and the captioned figure replaces this one.\n");
+    } else {
+        for (i, c) in captions.iter().enumerate().take(shown.len()) {
+            if !c.is_empty() {
+                let _ = writeln!(out, "Caption drawn under [{}]: {c}", i + 1);
+            }
+        }
+    }
     out.truncate(out.trim_end().len());
     out
 }
 
 /// Stored artifact data: the sources, not the pixels (they are in the
 /// fallback figure already).
-pub fn artifact_data(query: &str, shown: &[Fetched]) -> Value {
+pub fn artifact_data(query: &str, shown: &[Fetched], captions: &[String], token: &str) -> Value {
     json!({
         "query": query,
+        "search": token,
+        "captioned": !captions.is_empty(),
         "images": shown.iter().enumerate().map(|(i, s)| json!({
             "n": i + 1,
             "caption": s.source.caption,
+            "agentCaption": captions.get(i).filter(|c| !c.is_empty()),
             "pageUrl": s.source.page_url,
             "imageUrl": s.source.image_url,
             "credit": s.source.credit,
@@ -171,6 +281,8 @@ pub fn artifact_data(query: &str, shown: &[Fetched]) -> Value {
 pub struct LiveSearch {
     pkg: NativePackage,
     search: Finder,
+    /// Per session, the last image search ([`HELD_SEARCHES`] sessions).
+    last: std::sync::Mutex<std::collections::HashMap<String, Searched>>,
 }
 
 impl LiveSearch {
@@ -180,6 +292,7 @@ impl LiveSearch {
             // The same construction already succeeded for `Harness::web`.
             web: GuardedClient::new().expect("the guarded HTTP client builds"),
             endpoints: Endpoints::default(),
+            keys: env.keys.clone(),
         })
     }
 
@@ -206,7 +319,11 @@ impl LiveSearch {
             ],
         )
         .expect("the live-search package is valid");
-        Self { pkg, search }
+        Self {
+            pkg,
+            search,
+            last: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
     }
 }
 
@@ -223,7 +340,7 @@ impl Plugin for LiveSearch {
         self.pkg.fragment(agent)
     }
 
-    fn call(self: Arc<Self>, name: &str, args: &Value, _ctx: PluginContext) -> ToolFuture {
+    fn call(self: Arc<Self>, name: &str, args: &Value, ctx: PluginContext) -> ToolFuture {
         let entry = self.pkg.entry(name).map(str::to_owned);
         let name = name.to_owned();
         let args = args.clone();
@@ -232,15 +349,10 @@ impl Plugin for LiveSearch {
                 Some("web") => web(&self.search, &args).await,
                 Some("fetch") => fetch(&self.search, &args).await,
                 Some("images") => {
-                    return match images(&self.search, &args).await {
-                        Ok((shown, failed)) => {
-                            let query = str_arg(&args, "query").unwrap_or_default();
-                            let mut out = done(listing(query, &shown, &failed));
-                            out.artifact = Some(ArtifactPayload {
-                                kind: "svg".into(),
-                                svg: figure(&shown),
-                                data: artifact_data(query, &shown),
-                            });
+                    return match self.grid(&args, &ctx.session_id).await {
+                        Ok((text, artifact)) => {
+                            let mut out = done(text);
+                            out.artifact = Some(artifact);
                             out
                         }
                         Err(e) => fail(e),
@@ -256,6 +368,56 @@ impl Plugin for LiveSearch {
     }
 }
 
+impl LiveSearch {
+    /// One grid figure. A call with `captions` for the query and count this
+    /// session just searched draws those same images again with the
+    /// captions (no new search, so the order the agent saw holds); the
+    /// figure's `search` token is the same, so the UI shows only the
+    /// captioned one. Otherwise it searches: up to `count` images, the
+    /// figure's embed budget split across them (`Fit::grid`).
+    async fn grid(&self, args: &Value, session: &str) -> Result<(String, ArtifactPayload), String> {
+        let query = str_arg(args, "query")?;
+        let count = image_count(args);
+        let captions = captions_arg(args)?;
+        let held = if captions.is_empty() {
+            None
+        } else {
+            lock(&self.last)
+                .get(session)
+                .filter(|s| s.query == query && s.count == count)
+                .cloned()
+        };
+        let searched = match held {
+            Some(s) => s,
+            None => {
+                let (shown, failed) = self.search.find(query, count, Fit::grid(count)).await?;
+                Searched {
+                    query: query.to_owned(),
+                    count,
+                    token: op_id(),
+                    shown,
+                    failed,
+                }
+            }
+        };
+        {
+            let mut last = lock(&self.last);
+            if last.len() >= HELD_SEARCHES && !last.contains_key(session) {
+                last.clear();
+            }
+            last.insert(session.to_owned(), searched.clone());
+        }
+        let Searched { token, shown, failed, .. } = searched;
+        let text = listing(query, &shown, &failed, &captions);
+        let artifact = ArtifactPayload {
+            kind: "svg".into(),
+            svg: figure(&shown, &captions),
+            data: artifact_data(query, &shown, &captions, &token),
+        };
+        Ok((text, artifact))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,12 +426,8 @@ mod tests {
         Finder {
             client: providers::Client::new(),
             web: GuardedClient::exempting("127.0.0.1".parse().unwrap()).unwrap(),
-            endpoints: Endpoints {
-                brave_web: format!("{base}/brave/web"),
-                brave_images: format!("{base}/brave/images"),
-                wikipedia: format!("{base}/wiki/api.php"),
-                commons: format!("{base}/commons/api.php"),
-            },
+            endpoints: Endpoints::local(base),
+            keys: Default::default(),
         }
     }
     fn routes() -> Vec<(&'static str, u16, &'static str, Vec<u8>)> {
@@ -349,6 +507,72 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("refused"), "{err}");
+    }
+
+    /// The key saved in Settings sends web search to Brave; Wikipedia, which
+    /// this server does not serve, would have failed.
+    #[tokio::test]
+    async fn a_key_saved_in_settings_sends_web_search_to_brave() {
+        let hits = json!({ "web": { "results": [
+            { "title": "Linen suits", "url": "https://brave.example/suits", "description": "how to wear one" },
+        ]}});
+        let base = serve(vec![("/brave/web", 200, "application/json", hits.to_string().into_bytes())]);
+        let s = search_at(&base);
+        s.keys.set_brave(Some("saved-key".into()));
+        let out = web(&s, &json!({ "query": "linen suit" })).await.unwrap();
+        assert!(out.contains("https://brave.example/suits"), "{out}");
+    }
+
+    #[test]
+    fn captions_wrap_inside_the_image_width() {
+        let long = "Heavy weight trousers belonged to Captain Thomas Campbell, the elder of Skye, who wore them to every muster and kept them until the day he died in the winter of that year";
+        let lines = wrap_caption(long);
+        assert_eq!(lines.len(), CAPTION_MAX_LINES);
+        assert!(lines.last().unwrap().ends_with('…'), "{lines:?}");
+        assert!(lines.iter().all(|l| l.chars().count() <= CAPTION_LINE_CHARS), "{lines:?}");
+        let unbroken = wrap_caption(&"x".repeat(200));
+        assert!(unbroken.iter().all(|l| l.chars().count() <= CAPTION_LINE_CHARS), "{unbroken:?}");
+        assert_eq!(wrap_caption("Short title"), vec!["Short title"]);
+        assert!(wrap_caption("   ").is_empty());
+        assert_eq!(wrap_caption("a b c d e f g h i j k l m n o p q r s t u v w x y z").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_captioned_call_redraws_the_same_images_with_the_agents_words() {
+        let base = serve(routes());
+        let plugin = Arc::new(LiveSearch::with(search_at(&base)));
+        let ctx = PluginContext {
+            session_id: "s".into(),
+            platform: "desktop".into(),
+            vision: true,
+        };
+        let plain = Arc::clone(&plugin)
+            .call("live_search_images", &json!({ "query": "gothic", "count": 2 }), ctx.clone())
+            .await;
+        let plain = plain.artifact.expect("a figure");
+        assert!(!plain.svg.contains("<text"), "the source's captions are not drawn");
+        assert_eq!(plain.data["captioned"], json!(false));
+
+        let captioned = Arc::clone(&plugin)
+            .call(
+                "live_search_images",
+                &json!({ "query": "gothic", "count": 2, "captions": ["West front of the cathedral at Chartres, seen from the square", ""] }),
+                ctx.clone(),
+            )
+            .await;
+        assert!(!captioned.is_error, "{}", captioned.content);
+        let artifact = captioned.artifact.expect("a figure");
+        assert_eq!(artifact.svg.matches("<text").count(), 2, "{}", artifact.svg.len());
+        assert!(artifact.svg.contains("West front of the cathedral"));
+        assert_eq!(artifact.data["captioned"], json!(true));
+        assert_eq!(artifact.data["search"], plain.data["search"]);
+        assert_eq!(artifact.data["images"][0]["pageUrl"], plain.data["images"][0]["pageUrl"]);
+        assert!(captioned.content.contains("Caption drawn under [1]"), "{}", captioned.content);
+
+        let other = Arc::clone(&plugin)
+            .call("live_search_images", &json!({ "query": "gothic", "count": 2, "captions": "no" }), ctx)
+            .await;
+        assert!(other.is_error, "captions must be a list");
     }
 
     #[tokio::test]

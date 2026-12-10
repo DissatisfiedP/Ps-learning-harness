@@ -50,6 +50,8 @@ pub struct NativeEnv {
     pub config_dir: PathBuf,
     /// The app's shared HTTP client.
     pub client: providers::Client,
+    /// Search keys saved in Settings (`research_search::Keys`).
+    pub keys: research_search::Keys,
 }
 
 /// Every built-in native plugin, freshly constructed.

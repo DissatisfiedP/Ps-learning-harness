@@ -559,7 +559,7 @@ impl Harness {
                     recency,
                     limit: Some(8),
                 };
-                match research_search::search(&self.client, &req).await {
+                match research_search::search(&self.client, &req, &self.search_keys).await {
                     Ok(r) => ResearchStep::Result(research_search::format_for_llm(&r), false),
                     Err(e) => fail(e.to_string()),
                 }

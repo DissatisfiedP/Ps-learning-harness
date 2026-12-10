@@ -198,6 +198,8 @@ pub struct Finder {
     /// For every model- or result-chosen URL.
     pub web: GuardedClient,
     pub endpoints: Endpoints,
+    /// Search keys saved in Settings, shared with the host.
+    pub keys: research_search::Keys,
 }
 
 /// One downloaded image, ready to embed.
@@ -253,6 +255,7 @@ impl Finder {
             count * 2,
             fit.width,
             &self.endpoints,
+            &self.keys,
         )
         .await
         .map_err(|e| format!("image search failed: {e}"))?;
@@ -421,7 +424,7 @@ const FIGURE_W: f64 = 800.0;
 const FIGURE_MAX_H: f64 = 1000.0;
 const LINE_H: f64 = 24.0;
 /// Longest caption and credit line under a shown image, in characters.
-const LINE_CHARS: usize = 90;
+const LINE_CHARS: usize = 76;
 
 /// The figure of one shown image: the picture on white, scaled to the
 /// figure's width, and under it the source's caption (unless withheld) and
@@ -660,12 +663,8 @@ impl Harness {
         *lock(&self.image_finder) = Finder {
             client: self.client.clone(),
             web: GuardedClient::exempting(loopback).map_err(crate::Error::Invalid)?,
-            endpoints: Endpoints {
-                brave_web: format!("{base}/brave/web"),
-                brave_images: format!("{base}/brave/images"),
-                wikipedia: format!("{base}/wiki/api.php"),
-                commons: format!("{base}/commons/api.php"),
-            },
+            endpoints: Endpoints::local(base),
+            keys: self.search_keys.clone(),
         };
         Ok(())
     }
@@ -1041,12 +1040,8 @@ mod tests {
         Finder {
             client: providers::Client::new(),
             web: GuardedClient::exempting("127.0.0.1".parse().unwrap()).unwrap(),
-            endpoints: Endpoints {
-                brave_web: format!("{base}/brave/web"),
-                brave_images: format!("{base}/brave/images"),
-                wikipedia: format!("{base}/wiki/api.php"),
-                commons: format!("{base}/commons/api.php"),
-            },
+            endpoints: Endpoints::local(base),
+            keys: Default::default(),
         }
     }
 
@@ -1081,6 +1076,25 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("refused"), "{err}");
+    }
+
+    /// The key saved in Settings (not the environment's) sends the search to
+    /// Google images: its hit, a page nobody else serves, is the one named when
+    /// the download fails.
+    #[tokio::test]
+    async fn a_key_saved_in_settings_sends_the_search_to_google_images() {
+        let hits = json!({ "images": [{
+            "title": "Linen suit",
+            "imageUrl": "http://127.0.0.1:9/o.jpg",
+            "thumbnailUrl": "http://127.0.0.1:9/t.jpg",
+            "link": "https://pinterest.example/pin/1",
+            "source": "Pinterest",
+        }]});
+        let base = serve(vec![("/serper/images", 200, "application/json", hits.to_string().into_bytes())]);
+        let f = finder(&base);
+        f.keys.set_serper(Some("saved-key".into()));
+        let err = f.find("linen suit", 1, Fit::grid(1)).await.unwrap_err();
+        assert!(err.contains("https://pinterest.example/pin/1"), "{err}");
     }
 
     fn images(blocks: &[ContentBlock]) -> usize {
@@ -1182,7 +1196,7 @@ mod tests {
             data_uri: encode_fit(bytes, "image/png", Fit::grid(2).budget, DISPLAY_PX).unwrap(),
         };
         let shown = [cell(&png(40, 30, false)), cell(&png(30, 40, true))];
-        let grid = crate::plugins::native::live_search::figure(&shown);
+        let grid = crate::plugins::native::live_search::figure(&shown, &[]);
         let at = |s: u32| format!("2026-12-07T10:00:{s:02}.000Z");
         let result = format!(
             "2 images for \"heart\"\n\n{}",

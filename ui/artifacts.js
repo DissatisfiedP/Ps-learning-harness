@@ -119,6 +119,71 @@ function webImageCaption(figure, svg, image) {
   figure.append(caption);
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Cuts any label that runs past the figure's edge, or into the label next to
+ * it on the same line, to what fits, ending in "…" (the whole text stays as
+ * the label's tooltip). Figures stored before captions were wrapped (the
+ * image search grid) set their text wider than its column; measuring here
+ * also covers fonts that run wider than the producer assumed. Needs layout,
+ * so it returns false while the svg is not rendered.
+ */
+function fitSvgText(svg) {
+  if (!svg.getClientRects().length) return false;
+  const view = svg.viewBox?.baseVal;
+  if (!view?.width) return true;
+  const labels = [...svg.querySelectorAll('text')]
+    .filter((t) => !t.children.length && (t.getAttribute('text-anchor') ?? 'start') === 'start')
+    .map((t) => ({ t, x: parseFloat(t.getAttribute('x')), y: parseFloat(t.getAttribute('y')) }))
+    .filter((l) => Number.isFinite(l.x) && Number.isFinite(l.y));
+  for (const { t, x, y } of labels) {
+    let room = view.x + view.width - x - 4;
+    for (const other of labels) {
+      if (other.t !== t && Math.abs(other.y - y) < 1 && other.x > x) room = Math.min(room, other.x - x - 10);
+    }
+    if (t.getComputedTextLength() <= room) continue;
+    const full = t.textContent;
+    const cut = (n) => `${full.slice(0, n).trimEnd()}…`;
+    let lo = 0;
+    let hi = full.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      t.textContent = cut(mid);
+      if (t.getComputedTextLength() <= room) lo = mid;
+      else hi = mid - 1;
+    }
+    t.textContent = lo > 0 ? cut(lo) : '';
+    const title = document.createElementNS(SVG_NS, 'title');
+    title.textContent = full;
+    t.append(title);
+  }
+  return true;
+}
+
+/** Runs [`fitSvgText`] once the svg is laid out (it is built detached). */
+function fitTextWhenShown(svg) {
+  if (typeof IntersectionObserver !== 'function' || !svg.querySelector('text')) return;
+  const watch = new IntersectionObserver(() => {
+    if (fitSvgText(svg)) watch.disconnect();
+  });
+  watch.observe(svg);
+}
+
+/**
+ * An image-search grid the agent drew again with captions (same
+ * `data.search`, later in the session) replaces the plain one: the plain
+ * grid stays in the log but is not shown.
+ */
+function replacedByCaptioned(op, artifacts) {
+  const search = op.data?.search;
+  if (!search || op.data.captioned || !(artifacts instanceof Map)) return false;
+  for (const other of artifacts.values()) {
+    if (other !== op && other.data?.search === search && other.data.captioned) return true;
+  }
+  return false;
+}
+
 /**
  * Builds the figure for one artifact op and, when possible, upgrades it to
  * the plugin's interactive view. The fallback is visible immediately, and
@@ -126,6 +191,13 @@ function webImageCaption(figure, svg, image) {
  */
 export function artifactFigure(op, alt, ctx = {}) {
   if (!op) return textFigure(alt);
+  if (replacedByCaptioned(op, ctx.artifacts)) {
+    const gone = document.createElement('figure');
+    gone.dataset.artifactId = op.artifactId;
+    gone.hidden = true;
+    gone.style.display = 'none';
+    return gone;
+  }
   const label = alt || op.data?.title || 'Figure';
   const figure = document.createElement('figure');
   figure.className = 'artifact-figure';
@@ -144,6 +216,7 @@ export function artifactFigure(op, alt, ctx = {}) {
       svg.style.maxWidth = '100%';
       svg.style.height = 'auto';
       if (op.data?.image) webImageCaption(figure, svg, op.data.image);
+      fitTextWhenShown(svg);
     }
   } else {
     figure.textContent = alt ? `[${alt}]` : '[Figure]';

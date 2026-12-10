@@ -146,6 +146,7 @@ impl Harness {
             repo: self.repo.clone(),
             config_dir: self.config_dir.clone(),
             client: self.client.clone(),
+            keys: self.search_keys.clone(),
         }
     }
 

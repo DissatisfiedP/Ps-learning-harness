@@ -126,7 +126,9 @@ impl ProviderId {
             ProviderId::Anthropic
             | ProviderId::Deepseek
             | ProviderId::Workbuddy
-            | ProviderId::Twelvelabs => return None,
+            | ProviderId::Twelvelabs
+            | ProviderId::Serper
+            | ProviderId::Brave => return None,
         })
     }
 
@@ -775,14 +777,16 @@ mod tests {
             ProviderId::Deepseek,
             ProviderId::Workbuddy,
             ProviderId::Twelvelabs,
+            ProviderId::Serper,
+            ProviderId::Brave,
         ] {
             assert!(id.speech().is_none());
             assert!(id.speech_endpoint(&cred, None, None, None).is_err());
         }
-        // Every provider serves chat models, transcribes speech or watches
-        // videos; none is in the list for nothing.
+        // Every provider serves chat models, transcribes speech, watches
+        // videos or searches; none is in the list for nothing.
         for id in ProviderId::ALL {
-            let used = id.spec().wire.is_some() || id.speech().is_some() || id.watches_video();
+            let used = id.spec().wire.is_some() || id.speech().is_some() || id.watches_video() || id.searches();
             assert!(used, "{id:?}");
         }
     }

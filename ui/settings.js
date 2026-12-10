@@ -45,6 +45,10 @@ const videoEls = {
   save: document.getElementById('video-save'),
   status: document.getElementById('video-status'),
 };
+const searchEls = {
+  section: document.getElementById('search-section'),
+  keys: document.getElementById('search-keys'),
+};
 
 const THEME_KEY = 'lh.theme';
 
@@ -284,6 +288,58 @@ async function renderVideoDownloader() {
     // An older core has no such command; the line stays out.
     el.hidden = true;
   }
+}
+
+// ---------- search keys (Brave, Serper) ----------
+
+/** The providers that search the web or images. Their keys are kept in this section only. */
+const searchProviders = () => providers.filter((p) => p.search);
+
+const searchStatus = new Map(); // provider id -> { text, error }; survives the re-render a save causes
+
+/** One block per search provider: the key field while there is no key; otherwise where the key comes from, with Remove for a saved one. */
+function renderSearch() {
+  const list = searchProviders();
+  searchEls.section.hidden = !list.length;
+  if (!list.length) return;
+  const focused = searchEls.keys.contains(document.activeElement) ? document.activeElement.closest('[data-provider]')?.dataset.provider : null;
+  searchEls.keys.textContent = '';
+  for (const p of list) {
+    const block = document.createElement('div');
+    block.className = 'search-key';
+    block.dataset.provider = p.id;
+    const title = document.createElement('h3');
+    title.textContent = p.name;
+    const body = document.createElement('div');
+    body.className = 'provider-body';
+    const status = document.createElement('p');
+    status.className = 'status';
+    status.setAttribute('role', 'status');
+    const shown = searchStatus.get(p.id);
+    status.textContent = shown?.text ?? '';
+    status.classList.toggle('error', Boolean(shown?.error));
+    const say = (text, error = false) => {
+      searchStatus.set(p.id, { text, error });
+      status.textContent = text;
+      status.classList.toggle('error', error);
+    };
+    const opts = { button: 'Save key', empty: 'Paste a key first.' };
+    if (p.source) {
+      const line = document.createElement('p');
+      line.textContent = p.source === 'env' ? `Connected. The key comes from ${p.envVar}.` : 'Connected. The key is saved on this device.';
+      body.append(line);
+      if (p.source === 'saved') body.append(removeButton(p, 'Remove key', say));
+      else body.append(keyRow(p, `${p.name} key (overrides ${p.envVar})`, say, opts));
+    } else {
+      body.append(keyRow(p, `${p.name} key`, say, opts));
+    }
+    const link = keyLink(p, say);
+    if (link && p.source !== 'saved') body.append(link);
+    block.append(title, body, status);
+    searchEls.keys.append(block);
+  }
+  // Saving or removing a key replaced the control that had focus.
+  if (focused) searchEls.keys.querySelector(`[data-provider="${focused}"] input, [data-provider="${focused}"] button`)?.focus({ preventScroll: true });
 }
 
 /** The key field while there is no key; otherwise where the key comes from, with Remove for a saved one. */
@@ -537,11 +593,12 @@ async function reload() {
   renderWritingStyle();
   renderDictation();
   renderVideo();
+  renderSearch();
   hooks.changed({ providers, settings });
 }
 
-/** What Models → Providers lists; the video provider's key is under Learning → Video. */
-const listedProviders = () => providers.filter((p) => !p.video);
+/** What Models → Providers lists; the video and image-search providers' keys are under Learning. */
+const listedProviders = () => providers.filter((p) => !p.video && !p.search);
 const connected = () => listedProviders().filter((p) => p.source);
 /** The connected providers a role can use; one that only transcribes speech is not among them. */
 const chatProviders = () => connected().filter((p) => p.chat !== false);

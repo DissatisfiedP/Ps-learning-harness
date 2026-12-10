@@ -3,10 +3,14 @@
 //!
 //! Web chain, first non-empty result wins: Brave Search API (when
 //! `BRAVE_API_KEY` is set) → Wikipedia search API (keyless, ignores
-//! `recency`). Image chain: Brave image search (same key) → Wikimedia
-//! Commons file search (keyless; captions from the file's own description).
+//! `recency`). Image chain: Brave image search (same key) → Google Images
+//! through serper.dev (`SERPER_API_KEY`; Pinterest and every other site
+//! Google indexes, `site:` operators work) → Openverse (keyless; openly
+//! licensed photos from Flickr and others) → Wikimedia Commons file search
+//! (keyless; captions from the file's own description).
 //! [`Endpoints`] names the base URLs so tests can point at a local server.
 
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use reqwest::{Client, Url};
@@ -76,6 +80,10 @@ pub struct Endpoints {
     pub wikipedia: String,
     /// Wikimedia Commons' `api.php`.
     pub commons: String,
+    /// serper.dev Google image search (`https://google.serper.dev/images`).
+    pub serper_images: String,
+    /// Openverse image search (`…/v1/images/`).
+    pub openverse: String,
 }
 
 impl Default for Endpoints {
@@ -85,6 +93,22 @@ impl Default for Endpoints {
             brave_images: "https://api.search.brave.com/res/v1/images/search".into(),
             wikipedia: "https://en.wikipedia.org/w/api.php".into(),
             commons: "https://commons.wikimedia.org/w/api.php".into(),
+            serper_images: "https://google.serper.dev/images".into(),
+            openverse: "https://api.openverse.org/v1/images/".into(),
+        }
+    }
+}
+
+impl Endpoints {
+    /// Every service on one local server, for tests.
+    pub fn local(base: &str) -> Self {
+        Self {
+            brave_web: format!("{base}/brave/web"),
+            brave_images: format!("{base}/brave/images"),
+            wikipedia: format!("{base}/wiki/api.php"),
+            commons: format!("{base}/commons/api.php"),
+            serper_images: format!("{base}/serper/images"),
+            openverse: format!("{base}/openverse/images/"),
         }
     }
 }
@@ -115,15 +139,51 @@ pub struct ImageResponse {
     pub images: Vec<ImageSource>,
 }
 
-fn brave_key() -> Option<String> {
-    std::env::var("BRAVE_API_KEY")
+fn env_key(name: &str) -> Option<String> {
+    std::env::var(name)
         .ok()
         .map(|k| k.trim().to_owned())
         .filter(|k| !k.is_empty())
 }
 
-pub async fn search(client: &Client, req: &SearchRequest) -> Result<SearchResponse, SearchError> {
-    search_at(client, req, &Endpoints::default()).await
+/// Search keys the host holds. Clones share them, so a key saved in Settings
+/// reaches every holder (the image tools, the live-search plugin and the
+/// researcher) at once. A saved key wins over the environment variable of the
+/// same service.
+#[derive(Debug, Clone, Default)]
+pub struct Keys {
+    brave: Arc<RwLock<Option<String>>>,
+    serper: Arc<RwLock<Option<String>>>,
+}
+
+impl Keys {
+    /// The key saved in Settings for Brave Search; `None` to forget it.
+    pub fn set_brave(&self, key: Option<String>) {
+        *self.brave.write().unwrap_or_else(|e| e.into_inner()) = key;
+    }
+
+    /// The key saved in Settings for serper.dev; `None` to forget it.
+    pub fn set_serper(&self, key: Option<String>) {
+        *self.serper.write().unwrap_or_else(|e| e.into_inner()) = key;
+    }
+
+    fn brave(&self) -> Option<String> {
+        let saved = self.brave.read().unwrap_or_else(|e| e.into_inner()).clone();
+        saved.or_else(|| env_key("BRAVE_API_KEY"))
+    }
+
+    fn serper(&self) -> Option<String> {
+        let saved = self.serper.read().unwrap_or_else(|e| e.into_inner()).clone();
+        saved.or_else(|| env_key("SERPER_API_KEY"))
+    }
+}
+
+pub async fn search(
+    client: &Client,
+    req: &SearchRequest,
+    keys: &Keys,
+) -> Result<SearchResponse, SearchError> {
+    search_at(client, req, &Endpoints::default(), keys).await
 }
 
 /// [`search`] against explicit endpoints.
@@ -131,9 +191,10 @@ pub async fn search_at(
     client: &Client,
     req: &SearchRequest,
     at: &Endpoints,
+    keys: &Keys,
 ) -> Result<SearchResponse, SearchError> {
     let mut failures = Vec::new();
-    if let Some(key) = brave_key() {
+    if let Some(key) = keys.brave() {
         match brave(client, req, &key, &at.brave_web).await {
             Ok(r) if !r.sources.is_empty() => return Ok(r),
             Ok(_) => failures.push("brave: no results".to_owned()),
@@ -148,8 +209,11 @@ pub async fn search_at(
     Err(SearchError::Exhausted(failures.join("; ")))
 }
 
-/// Image search: Brave images (with a key), then Wikimedia Commons.
-/// `limit` is clamped to 1–20. `width` is the thumbnail width asked of
+/// Image search: Brave images and Google images through serper.dev (each
+/// with the key saved in Settings, else its environment variable), then
+/// Openverse, then Wikimedia Commons. The first non-empty answer wins; a
+/// service that fails or finds nothing is named in the error when none
+/// does. `limit` is clamped to 1–20. `width` is the thumbnail width asked of
 /// Commons, in pixels (a file narrower than that comes at its own width).
 pub async fn search_images(
     client: &Client,
@@ -157,20 +221,36 @@ pub async fn search_images(
     limit: usize,
     width: u32,
     at: &Endpoints,
+    keys: &Keys,
 ) -> Result<ImageResponse, SearchError> {
     let limit = limit.clamp(1, 20);
     let mut failures = Vec::new();
-    if let Some(key) = brave_key() {
-        match brave_images(client, query, limit, &key, &at.brave_images).await {
-            Ok(r) if !r.images.is_empty() => return Ok(r),
-            Ok(_) => failures.push("brave images: no results".to_owned()),
-            Err(e) => failures.push(e.to_string()),
+    let mut note = |name: &str, r: Result<ImageResponse, SearchError>| match r {
+        Ok(r) if !r.images.is_empty() => Some(r),
+        Ok(_) => {
+            failures.push(format!("{name}: no results"));
+            None
+        }
+        Err(e) => {
+            failures.push(e.to_string());
+            None
+        }
+    };
+    if let Some(key) = keys.brave() {
+        if let Some(r) = note("brave images", brave_images(client, query, limit, &key, &at.brave_images).await) {
+            return Ok(r);
         }
     }
-    match commons(client, query, limit, width, &at.commons).await {
-        Ok(r) if !r.images.is_empty() => return Ok(r),
-        Ok(_) => failures.push("commons: no results".to_owned()),
-        Err(e) => failures.push(e.to_string()),
+    if let Some(key) = keys.serper() {
+        if let Some(r) = note("google images", serper_images(client, query, limit, &key, &at.serper_images).await) {
+            return Ok(r);
+        }
+    }
+    if let Some(r) = note("openverse", openverse(client, query, limit, &at.openverse).await) {
+        return Ok(r);
+    }
+    if let Some(r) = note("commons", commons(client, query, limit, width, &at.commons).await) {
+        return Ok(r);
     }
     Err(SearchError::Exhausted(failures.join("; ")))
 }
@@ -468,6 +548,131 @@ pub fn parse_commons(v: &serde_json::Value) -> Vec<ImageSource> {
         .collect()
 }
 
+async fn serper_images(
+    client: &Client,
+    query: &str,
+    limit: usize,
+    key: &str,
+    endpoint: &str,
+) -> Result<ImageResponse, SearchError> {
+    let fail = |message: String| SearchError::Provider {
+        provider: "google images",
+        message,
+    };
+    let resp = client
+        .post(endpoint)
+        .header("X-API-KEY", key)
+        .json(&serde_json::json!({ "q": query, "num": limit }))
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| fail(e.without_url().to_string()))?;
+    if !resp.status().is_success() {
+        return Err(fail(format!("HTTP {}", resp.status())));
+    }
+    let v: serde_json::Value = resp.json().await.map_err(|e| fail(e.to_string()))?;
+    Ok(ImageResponse {
+        provider: "google",
+        images: parse_serper_images(&v).into_iter().take(limit).collect(),
+    })
+}
+
+/// serper.dev `images[]`: `title`, `imageUrl` (the original), `thumbnailUrl`
+/// (Google's small copy, always fetchable), `link` (the page), `source` (the
+/// site's name, Pinterest, Vogue, …).
+pub fn parse_serper_images(v: &serde_json::Value) -> Vec<ImageSource> {
+    v.pointer("/images")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let text = |k: &str| r.get(k).and_then(|u| u.as_str()).filter(|s| !s.is_empty());
+            let original = text("imageUrl");
+            let thumbnail = text("thumbnailUrl");
+            let image_url = thumbnail.or(original)?;
+            Some(ImageSource {
+                image_url: image_url.to_owned(),
+                full_url: original.filter(|o| *o != image_url).map(str::to_owned),
+                page_url: text("link")?.to_owned(),
+                caption: truncate(&decode_entities(&strip_tags(text("title").unwrap_or_default())), 300),
+                credit: text("source").map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+async fn openverse(
+    client: &Client,
+    query: &str,
+    limit: usize,
+    endpoint: &str,
+) -> Result<ImageResponse, SearchError> {
+    let fail = |message: String| SearchError::Provider {
+        provider: "openverse",
+        message,
+    };
+    let v: serde_json::Value = client
+        .get(endpoint)
+        .query(&[
+            ("q", query),
+            ("page_size", limit.to_string().as_str()),
+            ("mature", "false"),
+        ])
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "application/json")
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| fail(e.without_url().to_string()))?
+        .json()
+        .await
+        .map_err(|e| fail(e.to_string()))?;
+    Ok(ImageResponse {
+        provider: "openverse",
+        images: parse_openverse(&v).into_iter().take(limit).collect(),
+    })
+}
+
+/// Openverse `results[]`: `title`, `thumbnail` (resized by Openverse),
+/// `url` (the original), `foreign_landing_url` (the page), `creator`,
+/// `license` and `license_version`.
+pub fn parse_openverse(v: &serde_json::Value) -> Vec<ImageSource> {
+    v.pointer("/results")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let text = |k: &str| r.get(k).and_then(|u| u.as_str()).filter(|s| !s.is_empty());
+            let original = text("url");
+            let thumbnail = text("thumbnail");
+            let image_url = thumbnail.or(original)?;
+            let licence = text("license").map(|l| {
+                let name = match l {
+                    "cc0" => "CC0".to_owned(),
+                    "pdm" => "Public domain".to_owned(),
+                    other => format!("CC {}", other.to_uppercase()),
+                };
+                match text("license_version") {
+                    Some(ver) if l != "cc0" && l != "pdm" => format!("{name} {ver}"),
+                    _ => name,
+                }
+            });
+            let credit = match (text("creator"), licence) {
+                (Some(a), Some(l)) => Some(format!("{a}, {l}")),
+                (a, l) => a.map(str::to_owned).or(l),
+            };
+            Some(ImageSource {
+                image_url: image_url.to_owned(),
+                full_url: original.filter(|o| *o != image_url).map(str::to_owned),
+                page_url: text("foreign_landing_url").or(original)?.to_owned(),
+                caption: truncate(&decode_entities(&strip_tags(text("title").unwrap_or_default())), 300),
+                credit,
+            })
+        })
+        .collect()
+}
+
 fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
@@ -628,5 +833,37 @@ mod tests {
         assert_eq!(r[1].image_url, "https://o/3");
         assert_eq!(r[1].full_url, None);
         assert_eq!(r[1].credit, None);
+    }
+
+    #[test]
+    fn google_image_hits_keep_the_page_the_thumbnail_and_the_original() {
+        let v = serde_json::json!({ "images": [
+            { "title": "Linen suit &amp; loafers", "imageUrl": "https://i.pinimg.com/o/1.jpg", "thumbnailUrl": "https://gstatic/t1", "link": "https://www.pinterest.com/pin/1/", "source": "Pinterest" },
+            { "title": "no page", "imageUrl": "https://o/2.jpg", "thumbnailUrl": "https://gstatic/t2" },
+            { "title": "original only", "imageUrl": "https://o/3.jpg", "link": "https://p/3", "source": "" },
+        ]});
+        let r = parse_serper_images(&v);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].caption, "Linen suit & loafers");
+        assert_eq!(r[0].credit.as_deref(), Some("Pinterest"));
+        assert_eq!(r[0].image_url, "https://gstatic/t1");
+        assert_eq!(r[0].full_url.as_deref(), Some("https://i.pinimg.com/o/1.jpg"));
+        assert_eq!(r[1].image_url, "https://o/3.jpg");
+        assert_eq!(r[1].credit, None);
+    }
+
+    #[test]
+    fn openverse_hits_carry_creator_and_licence() {
+        let v = serde_json::json!({ "results": [
+            { "title": "Street style", "url": "https://o/1.jpg", "thumbnail": "https://api/t/1", "foreign_landing_url": "https://flickr/1", "creator": "A. Photographer", "license": "by-sa", "license_version": "2.0" },
+            { "title": "Public", "url": "https://o/2.jpg", "foreign_landing_url": "https://flickr/2", "license": "cc0", "license_version": "1.0" },
+            { "title": "no page or image" },
+        ]});
+        let r = parse_openverse(&v);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].credit.as_deref(), Some("A. Photographer, CC BY-SA 2.0"));
+        assert_eq!(r[0].image_url, "https://api/t/1");
+        assert_eq!(r[0].full_url.as_deref(), Some("https://o/1.jpg"));
+        assert_eq!(r[1].credit.as_deref(), Some("CC0"));
     }
 }
