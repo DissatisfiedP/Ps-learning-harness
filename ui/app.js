@@ -334,10 +334,14 @@ function applyConfig(config) {
 
 // ---------- Home ----------
 
-async function loadSessions() {
+/**
+ * Re-reads the session list. `keepAdded` (startup) keeps rows that appeared
+ * while the list was loading; after a sync the file listing is the truth.
+ */
+async function loadSessions({ keepAdded = true } = {}) {
   els.sessionsError.hidden = true;
   try {
-    sessions.reset(await call('list_sessions'));
+    sessions.reset(await call('list_sessions'), { keepAdded });
   } catch (e) {
     els.sessionsErrorText.textContent = `Couldn’t load your sessions: ${message(e)}`;
     els.sessionsError.hidden = false;
@@ -794,6 +798,7 @@ function onRuntimeEvent(ev) {
     onRepoChanged();
     return;
   }
+  if (ev.kind === 'op' && ev.op?.op === 'job' && ev.op.kind === 'graph') onExtractionJob(id, ev.op);
   if (ev.kind === 'dictation') {
     dictationEvent(ev);
     return;
@@ -850,14 +855,27 @@ function onSessionSummary(summary) {
 async function onRepoChanged() {
   const s = state.current;
   const pid = practice.id();
-  const before = (s?.id ?? pid) ? sessions.get(s?.id ?? pid)?.updatedAt : null;
-  await loadSessions();
+  const openId = s?.id ?? pid;
+  const before = openId ? sessions.get(openId)?.updatedAt : null;
+  await loadSessions({ keepAdded: false });
+  // Other screens that read synced files: the Map and Home's review cue.
+  if (!els.mapView.hidden) refreshMap();
+  if (!els.home.hidden) renderReviewCue();
   if (pid) {
+    if (!sessions.has(pid)) {
+      if (practice.isOpen(pid) && !state.loading) showHome();
+      return;
+    }
     const changed = sessions.get(pid)?.updatedAt;
     if (practice.isOpen(pid) && !state.loading && changed && changed !== before && !practice.isRunning()) practice.refresh();
     return;
   }
   if (!s?.id || state.current !== s || state.loading) return;
+  if (!sessions.has(s.id)) {
+    // Deleted on another device: nothing is left to show.
+    if (!isStreaming() && !state.turns.has(s.id)) showHome();
+    return;
+  }
   const after = sessions.get(s.id)?.updatedAt;
   if (!after || after === before) return;
   if (isStreaming() || s.planEditing || state.turns.has(s.id)) return;
@@ -866,6 +884,19 @@ async function onRepoChanged() {
   if (state.current?.id === s.id && draft && !els.prompt.value) {
     els.prompt.value = draft;
     updateSendState();
+  }
+}
+
+/**
+ * A graph build (manual or automatic) was queued, started or ended: its row
+ * shows a spinner and "Extracting into the map…" meanwhile and nothing after,
+ * except why it failed.
+ */
+function onExtractionJob(id, job) {
+  const live = job.state === 'queued' || job.state === 'running';
+  sessions.setExtracting(id, live);
+  if (job.state === 'failed') {
+    sessions.setRowStatus(id, `Couldn’t extract this session: ${job.error ?? 'the build failed'}`);
   }
 }
 
@@ -2265,6 +2296,19 @@ async function mapLearning() {
   return empty ? null : learning;
 }
 
+/**
+ * What the Map draws. The split proposals are recomputed per call
+ * (`graph_splits`); a failure there costs the review button, never the map.
+ */
+function mapData() {
+  return Promise.all([
+    call('knowledge_map'),
+    call('edge_proposals'),
+    mapLearning(),
+    call('graph_splits').catch(() => []),
+  ]);
+}
+
 async function showMap() {
   if (!els.home.hidden) state.homeScroll = els.home.scrollTop;
   els.home.hidden = true;
@@ -2274,17 +2318,21 @@ async function showMap() {
   const visit = ++state.mapLoad;
   map.loading();
   try {
-    // The split proposals are recomputed per visit (`graph_splits`); a failure
-    // there costs the review button, never the map.
-    const [graph, review, learning, splits] = await Promise.all([
-      call('knowledge_map'),
-      call('edge_proposals'),
-      mapLearning(),
-      call('graph_splits').catch(() => []),
-    ]);
+    const [graph, review, learning, splits] = await mapData();
     if (visit === state.mapLoad && !els.mapView.hidden) map.render(graph, review, learning, splits);
   } catch (e) {
     if (visit === state.mapLoad && !els.mapView.hidden) map.failed(message(e), showMap);
+  }
+}
+
+/** A sync changed the graph under an open Map: redraw it in place, no loading state; a failure keeps what is drawn. */
+async function refreshMap() {
+  const visit = ++state.mapLoad;
+  try {
+    const [graph, review, learning, splits] = await mapData();
+    if (visit === state.mapLoad && !els.mapView.hidden) map.render(graph, review, learning, splits);
+  } catch {
+    /* the next visit reports it */
   }
 }
 

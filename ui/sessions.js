@@ -76,6 +76,7 @@ function extractNote(st) {
 export function createSessionList(root, hooks) {
   let sessions = []; // SessionSummary, newest first
   const rows = new Map(); // id -> li
+  const extracting = new Set(); // ids with a graph build queued or running
 
   function rowEl(s) {
     const li = document.createElement('li');
@@ -92,6 +93,7 @@ export function createSessionList(root, hooks) {
       </div>
       <p class="session-status" role="status"></p>`;
     fillRow(li, s);
+    if (extracting.has(s.id)) paintExtracting(li);
     return li;
   }
 
@@ -264,16 +266,23 @@ export function createSessionList(root, hooks) {
     const k = order.indexOf(li);
     const neighbour = order[k + 1] ?? order[k - 1] ?? null;
     sessions = sessions.filter((x) => x.id !== id);
+    extracting.delete(id);
     li?.remove();
     rows.delete(id);
     prune();
     return neighbour?.querySelector('.session-open') ?? null;
   }
 
-  /** Replaces the list with `list` (startup), keeping rows added meanwhile. */
-  function reset(list) {
+  /**
+   * Replaces the list with `list`. At startup (`keepAdded`) rows added
+   * meanwhile stay; after a sync they must not, or a session another device
+   * deleted would never leave the list.
+   */
+  function reset(list, { keepAdded = false } = {}) {
     const seen = new Set(list.map((x) => x.id));
-    sessions = [...sessions.filter((x) => !seen.has(x.id)), ...list].sort((a, b) => time(b.updatedAt) - time(a.updatedAt));
+    const kept = keepAdded ? sessions.filter((x) => !seen.has(x.id)) : [];
+    sessions = [...kept, ...list].sort((a, b) => time(b.updatedAt) - time(a.updatedAt));
+    for (const id of extracting) if (!sessions.some((x) => x.id === id)) extracting.delete(id);
     render();
   }
 
@@ -285,10 +294,30 @@ export function createSessionList(root, hooks) {
   const openButton = (id) => rows.get(id)?.querySelector('.session-open') ?? null;
 
   function setRowStatus(id, text, { error = true } = {}) {
+    if (!text && extracting.has(id)) return; // the spinner line stays until the build ends
     const p = rows.get(id)?.querySelector('.session-status');
     if (!p) return;
     p.textContent = text;
     p.classList.toggle('note', !error);
+  }
+
+  function paintExtracting(li) {
+    const p = li.querySelector('.session-status');
+    const spin = document.createElement('span');
+    spin.className = 'spinner';
+    spin.setAttribute('aria-hidden', 'true');
+    p.classList.add('note');
+    p.replaceChildren(spin, 'Extracting into the map…');
+  }
+
+  /** Shows "Extracting into the map…" with a spinner beside it while a build runs; the line is gone when it ends. */
+  function setExtracting(id, on) {
+    if (on) extracting.add(id);
+    else extracting.delete(id);
+    const li = rows.get(id);
+    if (!li) return;
+    if (on) paintExtracting(li);
+    else if (li.querySelector('.session-status .spinner')) li.querySelector('.session-status').textContent = '';
   }
 
   root.addEventListener('click', (e) => {
@@ -307,11 +336,12 @@ export function createSessionList(root, hooks) {
     }
     if (e.target.closest('.session-extract')) {
       closeMenu({ restoreFocus: true });
-      setRowStatus(id, 'Extracting into the map…', { error: false });
-      hooks.onExtract(id).then(
-        () => setRowStatus(id, 'Extracting into the map in the background.', { error: false }),
-        (err) => setRowStatus(id, `Couldn’t extract this session: ${err}`),
-      );
+      setExtracting(id, true);
+      // The build's own events end the spinner (app.js); only a refusal is handled here.
+      hooks.onExtract(id).catch((err) => {
+        setExtracting(id, false);
+        setRowStatus(id, `Couldn’t extract this session: ${err}`);
+      });
       return;
     }
     const del = e.target.closest('.session-delete');
@@ -364,5 +394,5 @@ export function createSessionList(root, hooks) {
     if (openMenu && !openMenu.querySelector('.session-more-wrap').contains(e.target)) closeMenu();
   });
 
-  return { render, upsert, bump, remove, reset, has, get, newest, newestLearn, openButton, setRowStatus };
+  return { render, upsert, bump, remove, reset, has, get, newest, newestLearn, openButton, setRowStatus, setExtracting };
 }
