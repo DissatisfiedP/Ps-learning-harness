@@ -2,12 +2,12 @@
 //! plugin.
 //!
 //! Web chain, first non-empty result wins: Brave Search API (when
-//! `BRAVE_API_KEY` is set) → Wikipedia search API (keyless, ignores
-//! `recency`). Image chain: Brave image search (same key) → Google Images
-//! through serper.dev (`SERPER_API_KEY`; Pinterest and every other site
-//! Google indexes, `site:` operators work) → Openverse (keyless; openly
-//! licensed photos from Flickr and others) → Wikimedia Commons file search
-//! (keyless; captions from the file's own description).
+//! `BRAVE_API_KEY` is set) → Tavily (`TAVILY_API_KEY`) → Wikipedia search
+//! API (keyless, ignores `recency`). Image chain: Brave image search (same
+//! key) → Google Images through serper.dev (`SERPER_API_KEY`; Pinterest and
+//! every other site Google indexes, `site:` operators work) → Openverse
+//! (keyless; openly licensed photos from Flickr and others) → Wikimedia
+//! Commons file search (keyless; captions from the file's own description).
 //! [`Endpoints`] names the base URLs so tests can point at a local server.
 
 use std::sync::{Arc, RwLock};
@@ -76,6 +76,8 @@ pub struct Endpoints {
     pub brave_web: String,
     /// Brave image search (`…/res/v1/images/search`).
     pub brave_images: String,
+    /// Tavily web search (`https://api.tavily.com/search`).
+    pub tavily: String,
     /// Wikipedia's `api.php`.
     pub wikipedia: String,
     /// Wikimedia Commons' `api.php`.
@@ -91,6 +93,7 @@ impl Default for Endpoints {
         Self {
             brave_web: "https://api.search.brave.com/res/v1/web/search".into(),
             brave_images: "https://api.search.brave.com/res/v1/images/search".into(),
+            tavily: "https://api.tavily.com/search".into(),
             wikipedia: "https://en.wikipedia.org/w/api.php".into(),
             commons: "https://commons.wikimedia.org/w/api.php".into(),
             serper_images: "https://google.serper.dev/images".into(),
@@ -105,6 +108,7 @@ impl Endpoints {
         Self {
             brave_web: format!("{base}/brave/web"),
             brave_images: format!("{base}/brave/images"),
+            tavily: format!("{base}/tavily/search"),
             wikipedia: format!("{base}/wiki/api.php"),
             commons: format!("{base}/commons/api.php"),
             serper_images: format!("{base}/serper/images"),
@@ -153,6 +157,7 @@ fn env_key(name: &str) -> Option<String> {
 #[derive(Debug, Clone, Default)]
 pub struct Keys {
     brave: Arc<RwLock<Option<String>>>,
+    tavily: Arc<RwLock<Option<String>>>,
     serper: Arc<RwLock<Option<String>>>,
 }
 
@@ -160,6 +165,11 @@ impl Keys {
     /// The key saved in Settings for Brave Search; `None` to forget it.
     pub fn set_brave(&self, key: Option<String>) {
         *self.brave.write().unwrap_or_else(|e| e.into_inner()) = key;
+    }
+
+    /// The key saved in Settings for Tavily; `None` to forget it.
+    pub fn set_tavily(&self, key: Option<String>) {
+        *self.tavily.write().unwrap_or_else(|e| e.into_inner()) = key;
     }
 
     /// The key saved in Settings for serper.dev; `None` to forget it.
@@ -170,6 +180,11 @@ impl Keys {
     fn brave(&self) -> Option<String> {
         let saved = self.brave.read().unwrap_or_else(|e| e.into_inner()).clone();
         saved.or_else(|| env_key("BRAVE_API_KEY"))
+    }
+
+    fn tavily(&self) -> Option<String> {
+        let saved = self.tavily.read().unwrap_or_else(|e| e.into_inner()).clone();
+        saved.or_else(|| env_key("TAVILY_API_KEY"))
     }
 
     fn serper(&self) -> Option<String> {
@@ -198,6 +213,13 @@ pub async fn search_at(
         match brave(client, req, &key, &at.brave_web).await {
             Ok(r) if !r.sources.is_empty() => return Ok(r),
             Ok(_) => failures.push("brave: no results".to_owned()),
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    if let Some(key) = keys.tavily() {
+        match tavily(client, req, &key, &at.tavily).await {
+            Ok(r) if !r.sources.is_empty() => return Ok(r),
+            Ok(_) => failures.push("tavily: no results".to_owned()),
             Err(e) => failures.push(e.to_string()),
         }
     }
@@ -336,6 +358,70 @@ async fn brave(
         provider: "brave",
         sources,
     })
+}
+
+async fn tavily(
+    client: &Client,
+    req: &SearchRequest,
+    key: &str,
+    endpoint: &str,
+) -> Result<SearchResponse, SearchError> {
+    let fail = |message: String| SearchError::Provider {
+        provider: "tavily",
+        message,
+    };
+    let mut body = serde_json::json!({ "query": req.query, "max_results": req.limit() });
+    if let Some(r) = req.recency {
+        body["time_range"] = match r {
+            Recency::Day => "day",
+            Recency::Week => "week",
+            Recency::Month => "month",
+            Recency::Year => "year",
+        }
+        .into();
+    }
+    let resp = client
+        .post(endpoint)
+        .bearer_auth(key)
+        .json(&body)
+        .timeout(TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| fail(e.without_url().to_string()))?;
+    if !resp.status().is_success() {
+        return Err(fail(format!("HTTP {}", resp.status())));
+    }
+    let v: serde_json::Value = resp.json().await.map_err(|e| fail(e.to_string()))?;
+    Ok(SearchResponse {
+        provider: "tavily",
+        sources: parse_tavily(&v).into_iter().take(req.limit()).collect(),
+    })
+}
+
+/// Tavily `results[]`: `title`, `url`, `content` (the relevant extract).
+pub fn parse_tavily(v: &serde_json::Value) -> Vec<SearchSource> {
+    v.pointer("/results")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let url = r.get("url")?.as_str()?;
+            Some(SearchSource {
+                title: r
+                    .get("title")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                url: url.to_owned(),
+                snippet: r
+                    .get("content")
+                    .and_then(|t| t.as_str())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty()),
+            })
+        })
+        .collect()
 }
 
 async fn wikipedia(
@@ -865,5 +951,25 @@ mod tests {
         assert_eq!(r[0].image_url, "https://api/t/1");
         assert_eq!(r[0].full_url.as_deref(), Some("https://o/1.jpg"));
         assert_eq!(r[1].credit.as_deref(), Some("CC0"));
+    }
+}
+
+#[cfg(test)]
+mod tavily_tests {
+    use super::*;
+
+    #[test]
+    fn tavily_hits_need_a_url_and_drop_empty_extracts() {
+        let v = serde_json::json!({ "results": [
+            { "title": " How to wear loafers ", "url": "https://a.example/1", "content": " Wear them bare-ankled. ", "score": 0.7 },
+            { "title": "no url", "content": "x" },
+            { "title": "", "url": "https://a.example/3", "content": "" },
+        ]});
+        let r = parse_tavily(&v);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].title, "How to wear loafers");
+        assert_eq!(r[0].snippet.as_deref(), Some("Wear them bare-ankled."));
+        assert_eq!(r[1].snippet, None);
+        assert!(parse_tavily(&serde_json::json!({})).is_empty());
     }
 }

@@ -177,7 +177,7 @@ crates/
   providers/        wire formats (OpenAI chat, OpenAI Responses, Anthropic Messages),
                     SSE decoding, provider catalog, live model catalogs (models.rs) +
                     models.dev metadata, WorkBuddy sign-in + catalog
-  research-search/  web search for the researcher (Brave → Wikipedia)
+  research-search/  web search for the researcher (Brave → Tavily → Wikipedia)
 plugins/            plugin packages outside the crates: circuit/ (reference plugin)
 ui/                 webview UI: app.js, cards.js, timeline.js, reply.js, stream.js, markdown.js,
                     content.js, highlight.js + mermaid.js (output rendering), composer.js +

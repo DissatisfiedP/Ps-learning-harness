@@ -27,6 +27,8 @@ pub enum ProviderId {
     Serper,
     /// Web and image search only (`research-search`).
     Brave,
+    /// Web search only (`research-search`).
+    Tavily,
 }
 
 /// How the learner connects a provider.
@@ -68,7 +70,7 @@ pub struct ProviderSpec {
 
 /// Every provider serves its models from a listing endpoint; nothing is
 /// hardcoded here. `crate::models` fetches the list (see `docs/models.md`).
-const SPECS: [ProviderSpec; 14] = [
+const SPECS: [ProviderSpec; 15] = [
     ProviderSpec {
         id: ProviderId::Anthropic,
         name: "Anthropic",
@@ -195,10 +197,19 @@ const SPECS: [ProviderSpec; 14] = [
         credential: CredentialKind::ApiKey,
         key_url: Some("https://brave.com/search/api/"),
     },
+    ProviderSpec {
+        id: ProviderId::Tavily,
+        name: "Tavily Search",
+        wire: None,
+        default_base_url: "https://api.tavily.com",
+        env_var: "TAVILY_API_KEY",
+        credential: CredentialKind::ApiKey,
+        key_url: Some("https://app.tavily.com/home"),
+    },
 ];
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 14] = [
+    pub const ALL: [ProviderId; 15] = [
         ProviderId::Anthropic,
         ProviderId::ClaudeCode,
         ProviderId::Openai,
@@ -213,6 +224,7 @@ impl ProviderId {
         ProviderId::Twelvelabs,
         ProviderId::Serper,
         ProviderId::Brave,
+        ProviderId::Tavily,
     ];
 
     pub fn spec(self) -> &'static ProviderSpec {
@@ -223,7 +235,7 @@ impl ProviderId {
     /// live-search plugin and the image tools; its key is set in Settings →
     /// Learning, under Search.
     pub fn searches(self) -> bool {
-        matches!(self, ProviderId::Serper | ProviderId::Brave)
+        matches!(self, ProviderId::Serper | ProviderId::Brave | ProviderId::Tavily)
     }
 
     pub fn credential_from_env(self) -> Option<Credential> {
@@ -285,7 +297,8 @@ impl ProviderId {
             | ProviderId::Groq
             | ProviderId::Twelvelabs
             | ProviderId::Serper
-            | ProviderId::Brave => None,
+            | ProviderId::Brave
+            | ProviderId::Tavily => None,
         }
     }
 

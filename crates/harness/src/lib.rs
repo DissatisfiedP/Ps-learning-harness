@@ -1330,6 +1330,7 @@ fn saved_api_key(config: &config::Config, provider: ProviderId) -> Option<String
 /// Hands the keys saved in Settings to what searches.
 fn set_search_keys(keys: &research_search::Keys, config: &config::Config) {
     keys.set_brave(saved_api_key(config, ProviderId::Brave));
+    keys.set_tavily(saved_api_key(config, ProviderId::Tavily));
     keys.set_serper(saved_api_key(config, ProviderId::Serper));
 }
 

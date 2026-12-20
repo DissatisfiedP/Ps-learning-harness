@@ -290,7 +290,7 @@ async function renderVideoDownloader() {
   }
 }
 
-// ---------- search keys (Brave, Serper) ----------
+// ---------- search keys (Brave, Tavily, Serper) ----------
 
 /** The providers that search the web or images. Their keys are kept in this section only. */
 const searchProviders = () => providers.filter((p) => p.search);

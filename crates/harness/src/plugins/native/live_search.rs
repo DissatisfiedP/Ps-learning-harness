@@ -4,7 +4,8 @@
 //!
 //! - `live_search_web` runs the researcher's search chain
 //!   (`research_search::search_at`: Brave with `BRAVE_API_KEY`, else
-//!   Wikipedia) and returns the numbered source list.
+//!   Tavily with `TAVILY_API_KEY`, else Wikipedia) and returns the numbered
+//!   source list.
 //! - `live_search_fetch` is the researcher's `web::page_fetch`, behind the
 //!   same URL guard (no loopback, private or metadata addresses, on every
 //!   redirect hop).
@@ -521,6 +522,20 @@ mod tests {
         s.keys.set_brave(Some("saved-key".into()));
         let out = web(&s, &json!({ "query": "linen suit" })).await.unwrap();
         assert!(out.contains("https://brave.example/suits"), "{out}");
+    }
+
+    /// A Tavily key saved in Settings sends web search to Tavily when Brave
+    /// has no key.
+    #[tokio::test]
+    async fn a_tavily_key_saved_in_settings_sends_web_search_to_tavily() {
+        let hits = json!({ "results": [
+            { "title": "Loafers", "url": "https://tavily.example/loafers", "content": "with a suit" },
+        ]});
+        let base = serve(vec![("/tavily/search", 200, "application/json", hits.to_string().into_bytes())]);
+        let s = search_at(&base);
+        s.keys.set_tavily(Some("saved-key".into()));
+        let out = web(&s, &json!({ "query": "loafers" })).await.unwrap();
+        assert!(out.contains("https://tavily.example/loafers"), "{out}");
     }
 
     #[test]

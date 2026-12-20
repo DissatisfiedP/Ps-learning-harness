@@ -128,7 +128,8 @@ impl ProviderId {
             | ProviderId::Workbuddy
             | ProviderId::Twelvelabs
             | ProviderId::Serper
-            | ProviderId::Brave => return None,
+            | ProviderId::Brave
+            | ProviderId::Tavily => return None,
         })
     }
 
@@ -779,6 +780,7 @@ mod tests {
             ProviderId::Twelvelabs,
             ProviderId::Serper,
             ProviderId::Brave,
+            ProviderId::Tavily,
         ] {
             assert!(id.speech().is_none());
             assert!(id.speech_endpoint(&cred, None, None, None).is_err());
