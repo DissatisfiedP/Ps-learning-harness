@@ -419,15 +419,17 @@ fn credit_line(source: &ImageSource) -> String {
 
 /// Width of a shown figure in its own units, and the tallest its picture is
 /// drawn. Text is set at 16 units, so it reads at about 14 px in a 700 px
-/// column.
+/// column. A picture is drawn at its own pixel size, or smaller to fit these
+/// bounds, never larger: a search thumbnail enlarged is only blurrier.
 const FIGURE_W: f64 = 800.0;
 const FIGURE_MAX_H: f64 = 1000.0;
 const LINE_H: f64 = 24.0;
 /// Longest caption and credit line under a shown image, in characters.
 const LINE_CHARS: usize = 76;
 
-/// The figure of one shown image: the picture on white, scaled to the
-/// figure's width, and under it the source's caption (unless withheld) and
+/// The figure of one shown image: the picture on white, at its own size
+/// (shrunk to the figure's width and height when larger), and under it the
+/// source's caption (unless withheld) and
 /// the credit line. The UI shows the same lines as text beside the figure
 /// (`ui/artifacts.js`); they are in the SVG so that the fallback alone, and
 /// the picture a learner draws on, still say whose image it is.
@@ -435,7 +437,9 @@ pub(crate) fn figure_svg(c: &Candidate, caption: bool) -> String {
     let (iw, ih) = c.size.map_or((4.0, 3.0), |(w, h)| {
         (f64::from(w.max(1)), f64::from(h.max(1)))
     });
+    // An image of unknown size (a WebP) fills the figure as a 4:3 guess.
     let k = (FIGURE_W / iw).min(FIGURE_MAX_H / ih);
+    let k = if c.size.is_some() { k.min(1.0) } else { k };
     let (w, h) = ((iw * k).round().max(1.0), (ih * k).round().max(1.0));
     let x = ((FIGURE_W - w) / 2.0).round();
     let mut lines = Vec::new();
@@ -1149,6 +1153,15 @@ mod tests {
         let aged = candidate_blocks(Some(&held), None, &listed);
         assert_eq!(images(&aged), 0);
         assert!(candidate_blocks(Some(&held), None, "an ordinary result").is_empty());
+    }
+
+    /// A search thumbnail is small; drawn larger it is only blurrier.
+    #[test]
+    fn a_figure_draws_a_picture_at_its_own_size_or_smaller() {
+        let small = figure_svg(&candidate(&png(387, 516, false)), false);
+        assert!(small.contains(r#"width="387" height="516""#), "{small:.300}");
+        let large = figure_svg(&candidate(&png(1600, 1200, false)), false);
+        assert!(large.contains(r#"width="800" height="600""#), "{large:.300}");
     }
 
     /// The chosen image is read back from the session's own artifact, so

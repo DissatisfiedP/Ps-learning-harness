@@ -382,7 +382,7 @@ const SHOTS = process.env.UI_CHECK_SHOTS;
  *  `insets` emulates an edge-to-edge phone's status bar/notch and gesture bar
  *  (`env(safe-area-inset-*)`), e.g. `{ top: 47, bottom: 34 }`; `mobile` also
  *  turns on touch, so `(pointer: coarse)` matches as on a phone. */
-async function openApp(scenario, { width = 1440, height = 900, mobile = false, dark = false, insets = null, query = '', reducedMotion = false } = {}) {
+async function openApp(scenario, { width = 1440, height = 900, mobile = false, dark = false, insets = null, query = '', reducedMotion = false, init = '' } = {}) {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   await send('Page.enable', {}, sessionId);
@@ -397,7 +397,8 @@ async function openApp(scenario, { width = 1440, height = 900, mobile = false, d
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__errors = [];
       addEventListener('error', (e) => __errors.push(String(e.message)));
-      addEventListener('unhandledrejection', (e) => __errors.push(String(e.reason?.message ?? e.reason)));`,
+      addEventListener('unhandledrejection', (e) => __errors.push(String(e.reason?.message ?? e.reason)));
+      ${init}`,
   }, sessionId);
   await send('Page.navigate', { url: `http://tauri.localhost/index.html?check&sync=${scenario}${query}` }, sessionId);
   const evaluate = async (expression) => {
@@ -3237,7 +3238,62 @@ async function practiceDraw() {
   console.log('practice-draw: a drawing problem says "Answer by drawing" with the way to the scratch pad, the drawing travels as a chip with the answer, and the concluded card shows each criterion with its mark and what the coach saw (the rubric not listed twice, and not before the verdict); a problem on a web image shows it under the statement with its caption, credit and source, lays it under the strokes, sends it in the picture, and keeps it after the verdict and on reopening; an ordinary problem shows a web image placed in its statement and asks for no drawing');
 }
 
-const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase, 'question-multi': questionMulti, 'question-draw': questionDraw, 'practice-cards': practiceCards, 'practice-draw': practiceDraw };
+// A webview without `overflow-anchor` (WebKitGTK): history above the page being
+// read is laid out at its real height as the learner scrolls up. Chromium has
+// the property, so it is switched off here, and the page is told it is missing.
+async function anchoring() {
+  const drift = async (shimmed) => {
+    const page = await openApp('none', {
+      query: '&fixture=learn',
+      init: `${shimmed ? `const supports = CSS.supports.bind(CSS); CSS.supports = (p, v) => (p === 'overflow-anchor' ? false : supports(p, v));` : ''}
+        document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('style'); s.textContent = '.messages { overflow-anchor: none !important; }'; document.head.append(s); });`,
+    });
+    await until('the session list', () => page.evaluate(`Boolean(document.querySelector('#session-list .session-open'))`));
+    await page.evaluate(`document.querySelector('#session-list .session-open').click()`);
+    await until('the session', () => page.evaluate(`Boolean(document.querySelector('#timeline .debrief'))`));
+    const worst = await page.evaluate(`(async () => {
+      const m = document.querySelector('.messages');
+      const tl = document.getElementById('timeline');
+      const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 30))));
+      // Thirty old items the page has never laid out: guessed at 240 px, really 900.
+      const old = [];
+      for (let i = 0; i < 30; i++) {
+        const d = document.createElement('div');
+        const inner = document.createElement('div');
+        inner.style.height = '900px';
+        d.append(inner);
+        old.push(d);
+      }
+      tl.prepend(...old);
+      await frame();
+      m.scrollTop = m.scrollHeight;
+      await frame();
+      const ref = tl.lastElementChild;
+      const at = () => ref.getBoundingClientRect().top - m.getBoundingClientRect().top;
+      let expected = at();
+      let worst = 0;
+      for (let i = 0; i < 40; i++) {
+        const before = m.scrollTop;
+        m.scrollTop = before - 300;
+        expected += before - m.scrollTop;
+        await frame();
+        worst = Math.max(worst, Math.abs(at() - expected));
+        expected = at();
+      }
+      return worst;
+    })()`);
+    expect((await page.evaluate('window.__errors')).length === 0, 'page errors');
+    await page.close();
+    return worst;
+  };
+  const loose = await drift(false);
+  expect(loose > 100, `the check does not provoke the jump without the fix (worst drift ${loose}px)`);
+  const held = await drift(true);
+  expect(held < 2, `the page being read moved while scrolling up (worst drift ${held}px; ${loose}px without the anchor)`);
+  console.log(`anchoring: scrolling up through never-laid-out history moves the page being read by ${held}px with the anchor shim (${loose}px without)`);
+}
+
+const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase, 'question-multi': questionMulti, 'question-draw': questionDraw, 'practice-cards': practiceCards, 'practice-draw': practiceDraw, anchoring };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(cases);
 try {
   for (const name of wanted) {

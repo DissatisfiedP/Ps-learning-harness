@@ -84,9 +84,20 @@ function webImageCaption(figure, svg, image) {
   if ([x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) {
     svg.setAttribute('viewBox', `${x} ${y} ${w} ${h}`);
     for (const line of svg.querySelectorAll(':scope > text')) line.remove();
-    // At most one page pixel per figure unit: 800 wide for a landscape
-    // picture, narrower for a tall one, so it never fills a wide column.
+    // At most one page pixel per picture pixel: a figure made before the
+    // core stopped enlarging pictures draws a small one in a large box,
+    // and that is only blurrier, so the width is cut to the picture's own
+    // once it has loaded. Narrower than 800 for a tall one, so it never
+    // fills a wide column.
     svg.style.maxWidth = `min(100%, ${w}px)`;
+    const href = picture.getAttribute('href') ?? picture.getAttribute('xlink:href') ?? '';
+    if (href.startsWith('data:')) {
+      const probe = new Image();
+      probe.onload = () => {
+        if (probe.naturalWidth > 0 && probe.naturalWidth < w) svg.style.maxWidth = `min(100%, ${probe.naturalWidth}px)`;
+      };
+      probe.src = href;
+    }
   }
   const caption = document.createElement('figcaption');
   caption.className = 'artifact-credit';

@@ -583,6 +583,53 @@ function fillViewport() {
   while (state.current?.start > 0 && m.scrollHeight <= m.clientHeight + 200) prependOlder();
 }
 
+// ---------- Scroll anchoring where the webview has none ----------
+
+/**
+ * WebKitGTK (and Safari before 27) lacks `overflow-anchor`, which §9.5 relies
+ * on: an older item that was skipped (`content-visibility: auto`, styles.css)
+ * is laid out when it nears the viewport, with its real height instead of
+ * the 240 px guess, and everything below it, the page being read, jumps
+ * down while the learner scrolls up. This keeps the topmost visible item
+ * where it was: `holdAnchor` runs after layout, before paint, whenever the
+ * timeline's height changed, and moves the scroll position by how far that
+ * item drifted beyond what the learner's own scrolling explains.
+ */
+const nativeAnchoring = typeof CSS !== 'undefined' && CSS.supports('overflow-anchor', 'auto');
+/** The topmost visible item as last seen: `{ el, top (below the scroller's top edge), scroll (scrollTop then) }`. */
+let anchorAt = null;
+let anchorTimer = 0;
+
+function noteAnchor() {
+  anchorTimer = 0;
+  anchorAt = null;
+  if (els.conversation.hidden) return;
+  const m = els.messages;
+  const edge = m.getBoundingClientRect().top;
+  for (const el of [...els.timeline.children, ...els.planSlot.children]) {
+    const r = el.getBoundingClientRect();
+    if (r.height > 0 && r.bottom > edge + 1) {
+      anchorAt = { el, top: r.top - edge, scroll: m.scrollTop };
+      return;
+    }
+  }
+}
+
+/** Notes the anchor once the frame the scroll event belongs to is done (not inside it: a read there could see the layout it is meant to compare against). */
+function scheduleNote() {
+  if (!anchorTimer) anchorTimer = setTimeout(noteAnchor, 0);
+}
+
+function holdAnchor() {
+  const m = els.messages;
+  if (anchorAt?.el.isConnected) {
+    const top = anchorAt.el.getBoundingClientRect().top - m.getBoundingClientRect().top;
+    const drift = top - (anchorAt.top - (m.scrollTop - anchorAt.scroll));
+    if (Math.abs(drift) >= 1) m.scrollTop += drift;
+  }
+  noteAnchor();
+}
+
 /**
  * One coalesced frame for everything that reads layout after a change:
  * older history near the top, reserved space below the view, and the
@@ -2412,6 +2459,12 @@ function wire() {
   });
   els.continueBtn.addEventListener('click', continueReading);
   els.messages.addEventListener('scroll', scheduleFrame, { passive: true });
+  if (!nativeAnchoring && typeof ResizeObserver === 'function') {
+    els.messages.addEventListener('scroll', scheduleNote, { passive: true });
+    const sizes = new ResizeObserver(holdAnchor);
+    sizes.observe(els.timeline);
+    sizes.observe(els.planSlot);
+  }
   // A link opens in the system browser, never in the app's own window.
   const openLinks = (root, report) => root.addEventListener('click', (e) => {
     const a = e.target.closest('a[href]');
