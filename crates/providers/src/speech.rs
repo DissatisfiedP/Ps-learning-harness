@@ -788,7 +788,10 @@ mod tests {
         // Every provider serves chat models, transcribes speech, watches
         // videos or searches; none is in the list for nothing.
         for id in ProviderId::ALL {
-            let used = id.spec().wire.is_some() || id.speech().is_some() || id.watches_video() || id.searches();
+            let used = id.spec().wire.is_some()
+                || id.speech().is_some()
+                || id.watches_video()
+                || id.searches();
             assert!(used, "{id:?}");
         }
     }

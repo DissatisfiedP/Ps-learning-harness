@@ -1094,7 +1094,12 @@ mod tests {
             "link": "https://pinterest.example/pin/1",
             "source": "Pinterest",
         }]});
-        let base = serve(vec![("/serper/images", 200, "application/json", hits.to_string().into_bytes())]);
+        let base = serve(vec![(
+            "/serper/images",
+            200,
+            "application/json",
+            hits.to_string().into_bytes(),
+        )]);
         let f = finder(&base);
         f.keys.set_serper(Some("saved-key".into()));
         let err = f.find("linen suit", 1, Fit::grid(1)).await.unwrap_err();
@@ -1159,9 +1164,15 @@ mod tests {
     #[test]
     fn a_figure_draws_a_picture_at_its_own_size_or_smaller() {
         let small = figure_svg(&candidate(&png(387, 516, false)), false);
-        assert!(small.contains(r#"width="387" height="516""#), "{small:.300}");
+        assert!(
+            small.contains(r#"width="387" height="516""#),
+            "{small:.300}"
+        );
         let large = figure_svg(&candidate(&png(1600, 1200, false)), false);
-        assert!(large.contains(r#"width="800" height="600""#), "{large:.300}");
+        assert!(
+            large.contains(r#"width="800" height="600""#),
+            "{large:.300}"
+        );
     }
 
     /// The chosen image is read back from the session's own artifact, so

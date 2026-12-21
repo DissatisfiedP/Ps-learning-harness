@@ -27,10 +27,10 @@ use serde_json::{json, Value};
 
 use super::{done, fail, NativeEnv, NativePackage};
 use crate::images::{Fetched, Finder, Fit};
-use crate::plugins::{ArtifactPayload, Plugin, PluginContext, PluginManifest, ToolFuture};
-use crate::web::GuardedClient;
 use crate::lock;
+use crate::plugins::{ArtifactPayload, Plugin, PluginContext, PluginManifest, ToolFuture};
 use crate::sessions::op_id;
+use crate::web::GuardedClient;
 
 /// Web results per search.
 const WEB_RESULTS: usize = 8;
@@ -103,7 +103,12 @@ fn captions_arg(args: &Value) -> Result<Vec<String>, String> {
         .iter()
         .map(|c| {
             c.as_str()
-                .map(|s| clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), CAPTION_MAX_CHARS))
+                .map(|s| {
+                    clip(
+                        &s.split_whitespace().collect::<Vec<_>>().join(" "),
+                        CAPTION_MAX_CHARS,
+                    )
+                })
                 .ok_or("`captions` is a list of strings, one per image")
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -154,7 +159,8 @@ fn wrap_caption(text: &str) -> Vec<String> {
         } else {
             word.to_owned()
         };
-        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > CAPTION_LINE_CHARS {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > CAPTION_LINE_CHARS
+        {
             lines.push(std::mem::take(&mut line));
             if lines.len() == CAPTION_MAX_LINES {
                 cut = true;
@@ -197,7 +203,13 @@ pub fn figure(shown: &[Fetched], captions: &[String]) -> String {
     let mut bottom = 10;
     for r in 0..rows {
         tops.push(bottom);
-        let lines = wrapped.iter().skip(r * 2).take(2).map(Vec::len).max().unwrap_or(0);
+        let lines = wrapped
+            .iter()
+            .skip(r * 2)
+            .take(2)
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0);
         bottom += BOX_H + 10 + if lines > 0 { 6 + LINE_H * lines } else { 0 };
     }
     let width = 10 + cols * (BOX_W + 10);
@@ -408,7 +420,12 @@ impl LiveSearch {
             }
             last.insert(session.to_owned(), searched.clone());
         }
-        let Searched { token, shown, failed, .. } = searched;
+        let Searched {
+            token,
+            shown,
+            failed,
+            ..
+        } = searched;
         let text = listing(query, &shown, &failed, &captions);
         let artifact = ArtifactPayload {
             kind: "svg".into(),
@@ -517,7 +534,12 @@ mod tests {
         let hits = json!({ "web": { "results": [
             { "title": "Linen suits", "url": "https://brave.example/suits", "description": "how to wear one" },
         ]}});
-        let base = serve(vec![("/brave/web", 200, "application/json", hits.to_string().into_bytes())]);
+        let base = serve(vec![(
+            "/brave/web",
+            200,
+            "application/json",
+            hits.to_string().into_bytes(),
+        )]);
         let s = search_at(&base);
         s.keys.set_brave(Some("saved-key".into()));
         let out = web(&s, &json!({ "query": "linen suit" })).await.unwrap();
@@ -531,7 +553,12 @@ mod tests {
         let hits = json!({ "results": [
             { "title": "Loafers", "url": "https://tavily.example/loafers", "content": "with a suit" },
         ]});
-        let base = serve(vec![("/tavily/search", 200, "application/json", hits.to_string().into_bytes())]);
+        let base = serve(vec![(
+            "/tavily/search",
+            200,
+            "application/json",
+            hits.to_string().into_bytes(),
+        )]);
         let s = search_at(&base);
         s.keys.set_tavily(Some("saved-key".into()));
         let out = web(&s, &json!({ "query": "loafers" })).await.unwrap();
@@ -544,12 +571,25 @@ mod tests {
         let lines = wrap_caption(long);
         assert_eq!(lines.len(), CAPTION_MAX_LINES);
         assert!(lines.last().unwrap().ends_with('…'), "{lines:?}");
-        assert!(lines.iter().all(|l| l.chars().count() <= CAPTION_LINE_CHARS), "{lines:?}");
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.chars().count() <= CAPTION_LINE_CHARS),
+            "{lines:?}"
+        );
         let unbroken = wrap_caption(&"x".repeat(200));
-        assert!(unbroken.iter().all(|l| l.chars().count() <= CAPTION_LINE_CHARS), "{unbroken:?}");
+        assert!(
+            unbroken
+                .iter()
+                .all(|l| l.chars().count() <= CAPTION_LINE_CHARS),
+            "{unbroken:?}"
+        );
         assert_eq!(wrap_caption("Short title"), vec!["Short title"]);
         assert!(wrap_caption("   ").is_empty());
-        assert_eq!(wrap_caption("a b c d e f g h i j k l m n o p q r s t u v w x y z").len(), 2);
+        assert_eq!(
+            wrap_caption("a b c d e f g h i j k l m n o p q r s t u v w x y z").len(),
+            2
+        );
     }
 
     #[tokio::test]
@@ -562,10 +602,17 @@ mod tests {
             vision: true,
         };
         let plain = Arc::clone(&plugin)
-            .call("live_search_images", &json!({ "query": "gothic", "count": 2 }), ctx.clone())
+            .call(
+                "live_search_images",
+                &json!({ "query": "gothic", "count": 2 }),
+                ctx.clone(),
+            )
             .await;
         let plain = plain.artifact.expect("a figure");
-        assert!(!plain.svg.contains("<text"), "the source's captions are not drawn");
+        assert!(
+            !plain.svg.contains("<text"),
+            "the source's captions are not drawn"
+        );
         assert_eq!(plain.data["captioned"], json!(false));
 
         let captioned = Arc::clone(&plugin)
@@ -577,15 +624,31 @@ mod tests {
             .await;
         assert!(!captioned.is_error, "{}", captioned.content);
         let artifact = captioned.artifact.expect("a figure");
-        assert_eq!(artifact.svg.matches("<text").count(), 2, "{}", artifact.svg.len());
+        assert_eq!(
+            artifact.svg.matches("<text").count(),
+            2,
+            "{}",
+            artifact.svg.len()
+        );
         assert!(artifact.svg.contains("West front of the cathedral"));
         assert_eq!(artifact.data["captioned"], json!(true));
         assert_eq!(artifact.data["search"], plain.data["search"]);
-        assert_eq!(artifact.data["images"][0]["pageUrl"], plain.data["images"][0]["pageUrl"]);
-        assert!(captioned.content.contains("Caption drawn under [1]"), "{}", captioned.content);
+        assert_eq!(
+            artifact.data["images"][0]["pageUrl"],
+            plain.data["images"][0]["pageUrl"]
+        );
+        assert!(
+            captioned.content.contains("Caption drawn under [1]"),
+            "{}",
+            captioned.content
+        );
 
         let other = Arc::clone(&plugin)
-            .call("live_search_images", &json!({ "query": "gothic", "count": 2, "captions": "no" }), ctx)
+            .call(
+                "live_search_images",
+                &json!({ "query": "gothic", "count": 2, "captions": "no" }),
+                ctx,
+            )
             .await;
         assert!(other.is_error, "captions must be a list");
     }

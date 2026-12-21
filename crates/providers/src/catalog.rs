@@ -235,7 +235,10 @@ impl ProviderId {
     /// live-search plugin and the image tools; its key is set in Settings →
     /// Learning, under Search.
     pub fn searches(self) -> bool {
-        matches!(self, ProviderId::Serper | ProviderId::Brave | ProviderId::Tavily)
+        matches!(
+            self,
+            ProviderId::Serper | ProviderId::Brave | ProviderId::Tavily
+        )
     }
 
     pub fn credential_from_env(self) -> Option<Credential> {

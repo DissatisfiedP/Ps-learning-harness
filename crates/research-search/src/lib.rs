@@ -183,12 +183,20 @@ impl Keys {
     }
 
     fn tavily(&self) -> Option<String> {
-        let saved = self.tavily.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let saved = self
+            .tavily
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         saved.or_else(|| env_key("TAVILY_API_KEY"))
     }
 
     fn serper(&self) -> Option<String> {
-        let saved = self.serper.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let saved = self
+            .serper
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         saved.or_else(|| env_key("SERPER_API_KEY"))
     }
 }
@@ -259,19 +267,31 @@ pub async fn search_images(
         }
     };
     if let Some(key) = keys.brave() {
-        if let Some(r) = note("brave images", brave_images(client, query, limit, &key, &at.brave_images).await) {
+        if let Some(r) = note(
+            "brave images",
+            brave_images(client, query, limit, &key, &at.brave_images).await,
+        ) {
             return Ok(r);
         }
     }
     if let Some(key) = keys.serper() {
-        if let Some(r) = note("google images", serper_images(client, query, limit, &key, &at.serper_images).await) {
+        if let Some(r) = note(
+            "google images",
+            serper_images(client, query, limit, &key, &at.serper_images).await,
+        ) {
             return Ok(r);
         }
     }
-    if let Some(r) = note("openverse", openverse(client, query, limit, &at.openverse).await) {
+    if let Some(r) = note(
+        "openverse",
+        openverse(client, query, limit, &at.openverse).await,
+    ) {
         return Ok(r);
     }
-    if let Some(r) = note("commons", commons(client, query, limit, width, &at.commons).await) {
+    if let Some(r) = note(
+        "commons",
+        commons(client, query, limit, width, &at.commons).await,
+    ) {
         return Ok(r);
     }
     Err(SearchError::Exhausted(failures.join("; ")))
@@ -680,7 +700,10 @@ pub fn parse_serper_images(v: &serde_json::Value) -> Vec<ImageSource> {
                 image_url: image_url.to_owned(),
                 full_url: original.filter(|o| *o != image_url).map(str::to_owned),
                 page_url: text("link")?.to_owned(),
-                caption: truncate(&decode_entities(&strip_tags(text("title").unwrap_or_default())), 300),
+                caption: truncate(
+                    &decode_entities(&strip_tags(text("title").unwrap_or_default())),
+                    300,
+                ),
                 credit: text("source").map(str::to_owned),
             })
         })
@@ -752,7 +775,10 @@ pub fn parse_openverse(v: &serde_json::Value) -> Vec<ImageSource> {
                 image_url: image_url.to_owned(),
                 full_url: original.filter(|o| *o != image_url).map(str::to_owned),
                 page_url: text("foreign_landing_url").or(original)?.to_owned(),
-                caption: truncate(&decode_entities(&strip_tags(text("title").unwrap_or_default())), 300),
+                caption: truncate(
+                    &decode_entities(&strip_tags(text("title").unwrap_or_default())),
+                    300,
+                ),
                 credit,
             })
         })
@@ -933,7 +959,10 @@ mod tests {
         assert_eq!(r[0].caption, "Linen suit & loafers");
         assert_eq!(r[0].credit.as_deref(), Some("Pinterest"));
         assert_eq!(r[0].image_url, "https://gstatic/t1");
-        assert_eq!(r[0].full_url.as_deref(), Some("https://i.pinimg.com/o/1.jpg"));
+        assert_eq!(
+            r[0].full_url.as_deref(),
+            Some("https://i.pinimg.com/o/1.jpg")
+        );
         assert_eq!(r[1].image_url, "https://o/3.jpg");
         assert_eq!(r[1].credit, None);
     }
@@ -947,7 +976,10 @@ mod tests {
         ]});
         let r = parse_openverse(&v);
         assert_eq!(r.len(), 2);
-        assert_eq!(r[0].credit.as_deref(), Some("A. Photographer, CC BY-SA 2.0"));
+        assert_eq!(
+            r[0].credit.as_deref(),
+            Some("A. Photographer, CC BY-SA 2.0")
+        );
         assert_eq!(r[0].image_url, "https://api/t/1");
         assert_eq!(r[0].full_url.as_deref(), Some("https://o/1.jpg"));
         assert_eq!(r[1].credit.as_deref(), Some("CC0"));

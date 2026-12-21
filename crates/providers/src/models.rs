@@ -157,9 +157,10 @@ pub async fn list(
         | ProviderId::Twelvelabs
         | ProviderId::Serper
         | ProviderId::Brave
-        | ProviderId::Tavily => Err(
-            ProviderError::Config(format!("{} has no chat models", provider.spec().name)),
-        ),
+        | ProviderId::Tavily => Err(ProviderError::Config(format!(
+            "{} has no chat models",
+            provider.spec().name
+        ))),
     }
 }
 
