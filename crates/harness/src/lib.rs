@@ -32,6 +32,7 @@ pub mod proposals;
 pub mod reminders;
 pub mod replay;
 pub mod secrets;
+mod session_settings;
 mod sessions;
 pub mod state;
 pub mod sync;
@@ -75,6 +76,7 @@ pub use plugins::{PluginManifest, PluginSource};
 pub use practice::PracticeView;
 pub use prompts::{Composer, TemplateValues};
 pub use providers;
+pub use session_settings::SessionSettings;
 pub use sessions::{
     ApproveOp, Attachment, BranchChild, BranchOp, CompactionOp, Ending, ForkLink, Header,
     MergeLink, Mode, Op, PhaseOp, RecordOp, RemovedPlugin, Session, SessionSummary, StoredMessage,
@@ -223,6 +225,9 @@ pub struct Harness {
     pub(crate) catalog_fetch: Arc<tokio::sync::Mutex<()>>,
     /// session → workspace folder mapping (device-local).
     pub(crate) workspaces: Mutex<workspace::Workspaces>,
+    /// Each session's own settings, where they differ from `config`
+    /// (device-local). When both are needed, locked before `config`.
+    pub(crate) session_settings: Mutex<session_settings::Store>,
     /// (session, workspace-relative path) → sha256 the agent last saw.
     pub(crate) workspace_hashes: Mutex<HashMap<(String, String), String>>,
     /// Running jobs by job id.
@@ -316,6 +321,7 @@ impl Harness {
             web,
             store: sessions::Store::new(repo, config_dir),
             config: Mutex::new(config),
+            session_settings: Mutex::new(session_settings::Store::load(config_dir)),
             running: Mutex::new(HashMap::new()),
             turns: Mutex::new(HashMap::new()),
             login_cancelled: AtomicBool::new(false),
@@ -490,7 +496,7 @@ impl Harness {
         }
         self.store.delete(id)?;
         self.forget_mobile_lock(id);
-        Ok(())
+        lock(&self.session_settings).set(id, SessionSettings::default())
     }
 
     /// The Map page's data: the standalone knowledge graph (topics, claims,
@@ -710,12 +716,6 @@ impl Harness {
         lock(&self.config).settings.clone()
     }
 
-    /// The learner's saved default starting point (§3), normalized on load to
-    /// `measure` when the settings file holds anything else.
-    pub fn saved_starting_point(&self) -> String {
-        lock(&self.config).settings.starting_point.clone()
-    }
-
     /// Static metadata for the five role cards in Settings.
     pub fn roles(&self) -> Vec<RoleInfo> {
         ModelRole::ALL
@@ -819,11 +819,7 @@ impl Harness {
     /// Remember the learner's default starting point for new sessions (§3).
     pub fn set_starting_point(&self, point: &str) -> Result<(), Error> {
         let point = point.trim();
-        if !matches!(point, "measure" | "quick" | "new") {
-            return Err(Error::Invalid(
-                "starting point must be measure, quick or new".into(),
-            ));
-        }
+        check_starting_point(point)?;
         let mut config = lock(&self.config);
         config.settings.starting_point = point.to_owned();
         config.save_settings()
@@ -833,20 +829,13 @@ impl Harness {
     /// clears them. They reach the tutor, planner and coach prompts on each
     /// compose.
     pub fn save_writing_style(&self, text: &str) -> Result<(), Error> {
-        let text = text.trim();
-        if text.chars().count() > MAX_WRITING_STYLE {
-            return Err(Error::Invalid(format!(
-                "writing instructions can be at most {MAX_WRITING_STYLE} characters"
-            )));
-        }
+        let text = checked_writing_style(text)?;
         let mut config = lock(&self.config);
         config.settings.writing_style = text.to_owned();
         config.save_settings()
     }
 
-    /// Set (or clear, with `None`) the model for one role. WorkBuddy efforts
-    /// are validated against the live catalog so unsupported efforts are
-    /// never sent.
+    /// Set (or clear, with `None`) the model for one role.
     pub async fn set_role_model(
         &self,
         role: ModelRole,
@@ -854,28 +843,32 @@ impl Harness {
     ) -> Result<(), Error> {
         let choice = match choice {
             None => None,
-            Some(mut c) => {
-                let model = c.model.trim().to_owned();
-                if model.is_empty() {
-                    return Err(Error::Invalid("model id is empty".into()));
-                }
-                c.model = model.clone();
-                c.effort = match (c.provider, c.effort) {
-                    (ProviderId::Workbuddy, Some(effort)) => self
-                        .models(ProviderId::Workbuddy, false)
-                        .await?
-                        .iter()
-                        .find(|m| m.id == model)
-                        .filter(|m| m.efforts.contains(&effort))
-                        .map(|_| effort),
-                    (_, effort) => effort,
-                };
-                Some(c)
-            }
+            Some(c) => Some(self.checked_choice(c).await?),
         };
         let mut config = lock(&self.config);
         config.settings.roles.set(role, choice);
         config.save_settings()
+    }
+
+    /// A model choice as it is stored. WorkBuddy efforts are validated
+    /// against the live catalog so unsupported efforts are never sent.
+    pub(crate) async fn checked_choice(&self, mut c: ModelChoice) -> Result<ModelChoice, Error> {
+        let model = c.model.trim().to_owned();
+        if model.is_empty() {
+            return Err(Error::Invalid("model id is empty".into()));
+        }
+        c.effort = match (c.provider, c.effort) {
+            (ProviderId::Workbuddy, Some(effort)) => self
+                .models(ProviderId::Workbuddy, false)
+                .await?
+                .iter()
+                .find(|m| m.id == model)
+                .filter(|m| m.efforts.contains(&effort))
+                .map(|_| effort),
+            (_, effort) => effort,
+        };
+        c.model = model;
+        Ok(c)
     }
 
     /// One tiny request that must call the `ping` tool. Passes only if the
@@ -1078,11 +1071,22 @@ impl Harness {
         Ok(files::mentions(&roots, workspace.as_deref(), query, 50))
     }
 
-    /// Vision capability for the two agents that can receive images.
-    pub fn vision_capabilities(&self) -> VisionCapabilities {
+    /// Vision capability for the two agents that can receive images, which
+    /// both run on the Tutor model: `session_id`'s, or, for a session not
+    /// started yet, the one `settings` give it.
+    pub fn vision_capabilities(
+        &self,
+        session_id: Option<&str>,
+        settings: Option<&SessionSettings>,
+    ) -> VisionCapabilities {
+        let choice = match session_id {
+            Some(id) => self.resolve_role(id, ModelRole::Tutor),
+            None => lock(&self.config).resolve_with(settings.map(|s| &s.roles), ModelRole::Tutor),
+        };
+        let vision = choice.ok().and_then(|c| self.choice_vision(&c));
         VisionCapabilities {
-            tutor: self.role_vision(ModelRole::Tutor),
-            practice: self.role_vision(ModelRole::Tutor),
+            tutor: vision,
+            practice: vision,
         }
     }
 
@@ -1098,15 +1102,15 @@ impl Harness {
     /// run, is not known to lack vision, since choosing a picture takes
     /// looking at the candidates. A model whose vision is unknown counts as
     /// able, the rule every image path here follows.
-    pub(crate) fn images_available(&self) -> bool {
-        self.role_vision(ModelRole::Tutor) != Some(false)
+    pub(crate) fn images_available(&self, session_id: &str) -> bool {
+        self.role_vision(session_id, ModelRole::Tutor) != Some(false)
     }
 
     /// Whether a drawing question (`draw`) may be offered now: this screen
     /// has a scratch pad, and the model can be sent the drawing
     /// ([`Self::images_available`]).
-    pub(crate) fn draw_available(&self) -> bool {
-        self.scratch_pad.load(Ordering::SeqCst) && self.images_available()
+    pub(crate) fn draw_available(&self, session_id: &str) -> bool {
+        self.scratch_pad.load(Ordering::SeqCst) && self.images_available(session_id)
     }
 
     /// Metadata for a plugin's interactive view: what the UI needs to build
@@ -1344,6 +1348,26 @@ fn set_search_keys(keys: &research_search::Keys, config: &config::Config) {
 /// data; keep serving.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+pub(crate) fn check_starting_point(point: &str) -> Result<(), Error> {
+    if matches!(point, "measure" | "quick" | "new") {
+        return Ok(());
+    }
+    Err(Error::Invalid(
+        "starting point must be measure, quick or new".into(),
+    ))
+}
+
+/// Writing instructions as they are stored: trimmed, and short enough.
+pub(crate) fn checked_writing_style(text: &str) -> Result<&str, Error> {
+    let text = text.trim();
+    if text.chars().count() > MAX_WRITING_STYLE {
+        return Err(Error::Invalid(format!(
+            "writing instructions can be at most {MAX_WRITING_STYLE} characters"
+        )));
+    }
+    Ok(text)
 }
 
 pub(crate) fn now_iso() -> String {

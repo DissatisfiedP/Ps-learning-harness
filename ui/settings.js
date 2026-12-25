@@ -6,7 +6,7 @@ import { available, call, message } from './api.js';
 import { escapeHtml } from './markdown.js';
 import { initPluginSettings } from './pluginui.js';
 import { dndSupport, focusPref, setFocusPref } from './focus.js';
-import { modelSearch } from './modelsearch.js';
+import { fetchModels, forgetModels, modelFields } from './modelfields.js';
 import { expandSection, initSections, restoreSections, setSectionSummary } from './disclosure.js';
 import { syncSettingsOpened } from './sync.js';
 import { initLibrarySettings, renderLibrarySettings } from './library.js';
@@ -56,8 +56,6 @@ let providers = [];
 let settings = {};
 let roles = []; // RoleInfo[]
 let usage = []; // RoleUsageEntry[]
-let models = new Map(); // provider id -> ModelInfo[]
-const modelFetches = new Map(); // provider id -> Promise<ModelInfo[]> while a fetch runs
 let login = null; // { state, authUrl } while WorkBuddy sign-in is pending
 let claudeLogin = null; // { state, authUrl } while Claude sign-in awaits a pasted code
 let codexLogin = null; // { state, authUrl } while ChatGPT sign-in awaits the browser redirect
@@ -647,26 +645,6 @@ function setStatus(map, key, node, text, error = false) {
 
 // ---------- model roles ----------
 
-/** One fetch per provider at a time: every role picker opening at once shares it. */
-function fetchModels(providerId, force = false) {
-  if (!force && models.has(providerId)) return Promise.resolve(models.get(providerId));
-  const running = modelFetches.get(providerId);
-  if (running && !force) return running;
-  const fetch = call('list_models', { provider: providerId, refresh: force })
-    .then((list) => {
-      models.set(providerId, list);
-      return list;
-    })
-    .finally(() => {
-      if (modelFetches.get(providerId) === fetch) modelFetches.delete(providerId);
-    });
-  modelFetches.set(providerId, fetch);
-  return fetch;
-}
-
-/** A provider's known models; `null` while the first fetch is still running. */
-const knownModels = (providerId) => models.get(providerId) ?? (modelFetches.has(providerId) ? null : []);
-
 const roleChoice = (role) => settings.roles?.[role] ?? null;
 const usageFor = (role) => usage.find((u) => u.role === role)?.usage ?? { inputTokens: 0, outputTokens: 0 };
 
@@ -675,6 +653,7 @@ function renderModelForm() {
     modelForm.innerHTML = '<p class="help">Connect a provider below, then pick its models here.</p>';
     return;
   }
+  const othersOpen = Boolean(modelForm.querySelector('.roles-optional')?.open);
   modelForm.textContent = '';
   const tutor = roles.find((r) => r.role === 'tutor');
   if (tutor) modelForm.append(roleFieldset(tutor, true));
@@ -682,12 +661,28 @@ function renderModelForm() {
   if (others.length) {
     const group = document.createElement('details');
     group.className = 'roles-optional';
+    group.open = othersOpen;
     const summary = document.createElement('summary');
     summary.textContent = 'Other roles (optional)';
     group.append(summary);
     for (const r of others) group.append(roleFieldset(r, false));
     modelForm.append(group);
   }
+}
+
+/**
+ * After an action on one role: its block is drawn again, and only it, so the
+ * list of roles stays open and the other roles keep what is being typed.
+ */
+async function reloadRole(info, required) {
+  await loadConfig();
+  usage = await call('role_usage').catch(() => usage);
+  const old = modelForm.querySelector(`.role[data-role="${info.role}"]`);
+  const act = old?.contains(document.activeElement) ? document.activeElement.dataset.act : null;
+  const el = roleFieldset(info, required);
+  old?.replaceWith(el);
+  if (act) (el.querySelector(`[data-act="${act}"]:not(:disabled)`) ?? el.querySelector('[data-act="save"]')).focus({ preventScroll: true });
+  hooks.changed({ providers, settings });
 }
 
 function roleFieldset(info, required) {
@@ -705,23 +700,7 @@ function roleFieldset(info, required) {
     <p class="role-sub">${escapeHtml(info.weight)} · ${escapeHtml(info.phrase)}</p>
     <p class="role-help">${escapeHtml(info.guidance)}</p>
     <p class="meta" id="usage-${role}"></p>
-    <div class="field">
-      <label for="provider-${role}">Provider</label>
-      <select class="input" id="provider-${role}">
-        ${options.length
-          ? options.map((p) => `<option value="${p.id}" ${p.id === choice?.provider ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('')
-          : '<option value="">No provider connected</option>'}
-      </select>
-    </div>
-    <div class="field model-field">
-      <label for="model-${role}">Model</label>
-      <input class="input" id="model-${role}" autocomplete="off" spellcheck="false" placeholder="Search models or type an id" />
-    </div>
-    <div class="field" id="effort-field-${role}" hidden>
-      <label for="effort-${role}">Reasoning effort</label>
-      <select class="input" id="effort-${role}"></select>
-    </div>
-    <div class="warnings" id="warn-${role}"></div>
+    <div data-fields></div>
     <div class="actions">
       <button class="btn ${required ? 'primary' : 'secondary'}" type="button" data-act="save">Use this model</button>
       <button class="btn text" type="button" data-act="clear" ${unset ? 'disabled' : ''}>Clear</button>
@@ -732,66 +711,17 @@ function roleFieldset(info, required) {
   el.append(status);
   const say = (text, error = false) => setStatus(roleStatus, role, status, text, error);
 
-  const providerSel = el.querySelector(`#provider-${role}`);
-  const modelInput = el.querySelector(`#model-${role}`);
-  const effortField = el.querySelector(`#effort-field-${role}`);
-  const effortSel = el.querySelector(`#effort-${role}`);
-  const warn = el.querySelector(`#warn-${role}`);
-  modelInput.value = choice?.model ?? '';
-
-  const describe = () => {
-    const list = models.get(providerSel.value) ?? [];
-    const modelInfo = list.find((m) => m.id === modelInput.value.trim());
-    const efforts = modelInfo?.efforts ?? [];
-    effortField.hidden = efforts.length === 0;
-    const chosen = choice?.model === modelInfo?.id ? choice?.effort : null;
-    effortSel.innerHTML = efforts
-      .map((e) => `<option value="${e}" ${e === (chosen ?? modelInfo?.defaultEffort) ? 'selected' : ''}>${e}</option>`)
-      .join('');
-    warn.innerHTML = warningLines(info, modelInfo);
-  };
-
-  const picker = modelSearch(modelInput, { models: () => knownModels(providerSel.value), onPick: describe });
-
-  const fill = async (pid, preferred, force = false) => {
-    let list = [];
-    let failed = false;
-    const loading = fetchModels(pid, force);
-    picker.refresh();
-    try {
-      list = await loading;
-    } catch (e) {
-      failed = true;
-      say(`Couldn’t load models: ${message(e)}`, true);
-    }
-    // The learner switched provider while this list loaded.
-    if (providerSel.value !== pid) return list;
-    if (!failed && !list.length) say('This provider listed no models; type an id instead.');
-    // Don't overwrite what the learner is typing while the list loaded.
-    if (document.activeElement !== modelInput) modelInput.value = preferred ?? list[0]?.id ?? modelInput.value;
-    describe();
-    picker.refresh();
-    return list;
-  };
-
-  providerSel.addEventListener('change', () => {
-    say('');
-    fill(providerSel.value);
-  });
-  modelInput.addEventListener('input', describe);
+  const fields = modelFields({ id: role, info, options, choice, say });
+  el.querySelector('[data-fields]').replaceWith(fields.el);
 
   el.querySelector('[data-act="save"]').addEventListener('click', async () => {
     if (!options.length) return say('Connect a provider first.', true);
-    const c = {
-      provider: providerSel.value,
-      model: modelInput.value.trim(),
-      effort: effortField.hidden ? null : effortSel.value,
-    };
+    const c = fields.value();
     say('Saving…');
     try {
       await call('set_role_model', { role, choice: c });
       say(`Saved — ${info.label} uses ${c.model}`);
-      await reload();
+      await reloadRole(info, required);
     } catch (e) {
       say(message(e), true);
     }
@@ -802,7 +732,7 @@ function roleFieldset(info, required) {
     try {
       await call('set_role_model', { role, choice: null });
       say(required ? 'Cleared.' : `Cleared — ${info.label} uses the Tutor model`);
-      await reload();
+      await reloadRole(info, required);
     } catch (e) {
       say(message(e), true);
     }
@@ -813,7 +743,7 @@ function roleFieldset(info, required) {
     try {
       const r = await call('test_role', { role });
       say(r.called ? 'Tool call OK' : 'The model did not call the tool.', !r.called);
-      await reload();
+      await reloadRole(info, required);
     } catch (e) {
       say(message(e), true);
     }
@@ -821,43 +751,17 @@ function roleFieldset(info, required) {
 
   el.querySelector('[data-act="reload"]').addEventListener('click', async () => {
     say('Reloading models…');
-    const list = await fill(providerSel.value, modelInput.value.trim() || null, true);
+    const list = await fields.reload();
     if (list.length) say(`Model list refreshed (${list.length}).`);
   });
 
   renderUsage(el.querySelector(`#usage-${role}`), usageFor(role));
-  if (options.length) fill(providerSel.value, choice?.model);
   return el;
 }
 
 function renderUsage(node, u) {
   const fmt = (n) => `${(n ?? 0).toLocaleString()} tok`;
   node.textContent = `Usage: in ${fmt(u.inputTokens)} · out ${fmt(u.outputTokens)}`;
-}
-
-function warningLines(info, modelInfo) {
-  const lines = [];
-  const caps = modelInfo?.capabilities;
-  const unverified = (v) => v === undefined || v === null;
-  if (!modelInfo) {
-    lines.push('Not in catalog; capabilities unverified.');
-  } else {
-    if (unverified(caps?.toolCalls)) lines.push('Tool calling unverified.');
-    else if (caps.toolCalls === false) lines.push('This model can’t call tools.');
-    if (info.visionRelevant) {
-      if (unverified(caps?.vision)) lines.push('Vision unverified.');
-      else if (caps.vision === false) lines.push('This model has no vision.');
-    }
-  }
-  const ctx = modelInfo?.contextWindow;
-  if (info.minContext) {
-    if (ctx === undefined || ctx === null) {
-      lines.push(`${Math.round(info.minContext / 1000)}K+ context advised; unverified.`);
-    } else if (ctx < info.minContext) {
-      lines.push(`Context ${Math.round(ctx / 1000)}K; ${Math.round(info.minContext / 1000)}K+ advised.`);
-    }
-  }
-  return lines.map((l) => `<p class="meta">Note: ${escapeHtml(l)}</p>`).join('');
 }
 
 /** After the first provider connects, choose its first model as the Tutor so
@@ -956,7 +860,7 @@ function keyRow(p, label, say, { button = 'Save', empty = '' } = {}) {
       await call('save_api_key', { provider: p.id, key });
       if (p.chat !== false) await autoPick(p.id);
       say(`${p.name} connected.`);
-      models.delete(p.id);
+      forgetModels(p.id);
       await reload();
     } catch (e) {
       say(message(e), true);
@@ -986,7 +890,7 @@ function removeButton(p, label, say) {
     say('');
     try {
       await call('remove_credential', { provider: p.id });
-      models.delete(p.id);
+      forgetModels(p.id);
       await reload();
     } catch (e) {
       say(message(e), true);
@@ -1032,7 +936,7 @@ function baseUrlDetails(p, say) {
     try {
       await call('set_base_url', { provider: p.id, url: input.value.trim() || null });
       // A different server serves a different list.
-      models.delete(p.id);
+      forgetModels(p.id);
       say('Base URL saved.');
       await reload();
     } catch (e) {
@@ -1084,7 +988,7 @@ async function startLogin(button, say) {
     login = null;
     await autoPick('workbuddy');
     say(account ? `Signed in as ${account}.` : 'Signed in to WorkBuddy.');
-    models.delete('workbuddy');
+    forgetModels('workbuddy');
     await reload();
   } catch (e) {
     const wasCancelled = !login;
@@ -1162,7 +1066,7 @@ async function submitClaudeCode(code, say) {
     claudeLogin = null;
     await autoPick('claude-code');
     say(account ? `Signed in as ${account}.` : 'Signed in to Claude.');
-    models.delete('claude-code');
+    forgetModels('claude-code');
     await reload();
   } catch (e) {
     say(message(e), true);
@@ -1215,7 +1119,7 @@ async function startCodexLogin(button, say) {
     codexLogin = null;
     await autoPick('openai-codex');
     say(account ? `Signed in as ${account}.` : 'Signed in to ChatGPT.');
-    models.delete('openai-codex');
+    forgetModels('openai-codex');
     await reload();
   } catch (e) {
     const wasCancelled = !codexLogin;

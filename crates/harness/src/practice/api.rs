@@ -14,7 +14,7 @@ use crate::knowledge::KnowledgeMap;
 use crate::learner::{self, Format, LearnerModel};
 use crate::replay::replay_state;
 use crate::sessions::{self, Attachment, Mode, Op, SessionSummary};
-use crate::{lock, Error, Harness};
+use crate::{lock, Error, Harness, ModelRole};
 
 use super::coach::{calibration_of, conclusion_from};
 use super::scheduler::{self, Context, Taught};
@@ -412,7 +412,7 @@ impl Harness {
                 "Practice takes images, files and folders; a library is linked from Home".into(),
             ));
         }
-        self.check_vision(attachments)?;
+        self.check_vision(self.role_vision(session_id, ModelRole::Tutor), attachments)?;
         let _turn = self.try_turn(session_id)?;
         let (_, s) = self.practice_session(session_id)?;
         if s.ended {

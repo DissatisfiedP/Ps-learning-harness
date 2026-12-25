@@ -715,16 +715,20 @@ impl Harness {
         Some(facts)
     }
 
-    /// Writes a new fork or merge session, grants its plan plugins (as an
-    /// approval does) and tells the UI. `None` when it already existed.
+    /// Writes a new fork or merge session, which keeps `origin`'s own
+    /// settings, grants its plan plugins (as an approval does) and tells the
+    /// UI. `None` when it already existed.
     fn create_branch_session(
         &self,
+        origin: &str,
         ops: &[Op],
         removed: &[RemovedPlugin],
     ) -> Result<Option<SessionSummary>, Error> {
         let Some(summary) = self.store.create_from(ops)? else {
             return Ok(None);
         };
+        let own = self.session_settings(origin);
+        lock(&self.session_settings).set(&summary.id, own)?;
         let state = replay_state(&self.store.ops(&summary.id)?);
         if let Some(plan) = state.plan.clone() {
             self.grant_plan_plugins(&summary.id, &state, &plan, removed)?;
@@ -809,7 +813,7 @@ impl Harness {
                     state.plan_version
                 ),
             ));
-            if let Some(summary) = self.create_branch_session(&out, removed)? {
+            if let Some(summary) = self.create_branch_session(origin, &out, removed)? {
                 self.announce(&summary.id);
             }
             children.push(BranchChild {
@@ -1037,7 +1041,7 @@ impl Harness {
                 .cloned()
         });
         out.push(stamp.phase(first));
-        self.create_branch_session(&out, &removed)
+        self.create_branch_session(origin, &out, &removed)
     }
 
     /// `session_end` in a branched session (§4.26): create the merges that

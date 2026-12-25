@@ -42,7 +42,9 @@ use crate::state::{
 };
 use crate::tools::{self, opt_str, req_str, MAX_PLUGINS_PER_SECTION};
 use crate::workspace;
-use crate::{lock, now_iso, Ending, Error, Harness, Mode, ModelRole, SessionSummary};
+use crate::{
+    lock, now_iso, Ending, Error, Harness, Mode, ModelRole, SessionSettings, SessionSummary,
+};
 
 /// Most model calls in one agent turn.
 pub(crate) const MAX_LOOP: usize = 12;
@@ -254,7 +256,7 @@ impl Harness {
         stream_to: Option<AgentName>,
         cancel: Option<oneshot::Receiver<()>>,
     ) -> Result<Reply, Error> {
-        let choice = lock(&self.config).resolve(role)?;
+        let choice = self.resolve_role(session_id, role)?;
         let req = ChatRequest {
             model: &choice.model,
             system,
@@ -341,9 +343,10 @@ impl Harness {
         }
     }
 
-    /// Context window of the model behind `role`, from the cached catalog.
-    pub(crate) fn context_window(&self, role: ModelRole) -> usize {
-        let Ok(choice) = lock(&self.config).resolve(role) else {
+    /// Context window of the model behind `role` in this session, from the
+    /// cached catalog.
+    pub(crate) fn context_window(&self, session_id: &str, role: ModelRole) -> usize {
+        let Ok(choice) = self.resolve_role(session_id, role) else {
             return DEFAULT_CONTEXT;
         };
         self.model_info(choice.provider, &choice.model)
@@ -353,17 +356,17 @@ impl Harness {
 
     // ---- composition -------------------------------------------------------
 
-    /// Adds the learner's writing instructions (Settings → Learning) to a
-    /// prompt whose text they read: the `writing_style` flag and its value,
-    /// only when they wrote any. Read on every compose, so a change reaches
-    /// each session, old ones too, on its next turn.
+    /// Adds the learner's writing instructions (Settings → Learning, or the
+    /// session's own) to a prompt whose text they read: the `writing_style`
+    /// flag and its value, only when they wrote any. Read on every compose,
+    /// so a change reaches each session, old ones too, on its next turn.
     pub(crate) fn apply_writing_style(
         &self,
+        session_id: &str,
         flags: &mut HashSet<String>,
         values: &mut TemplateValues,
     ) {
-        let text = lock(&self.config).settings.writing_style.clone();
-        if let Some(style) = Composer::writing_style_value(&text) {
+        if let Some(style) = Composer::writing_style_value(&self.writing_style(session_id)) {
             flags.insert("writing_style".to_owned());
             values.set("writing_style", style);
         }
@@ -418,8 +421,8 @@ impl Harness {
         }
         // The Anthropic wire can return reply text written before a tool call
         // as unreadable reasoning; there the tutor gets a verbatim channel.
-        let message_send = lock(&self.config)
-            .resolve(ModelRole::Tutor)
+        let message_send = self
+            .resolve_role(session_id, ModelRole::Tutor)
             .is_ok_and(|c| c.provider.spec().wire == Some(providers::Wire::AnthropicMessages));
         if message_send {
             flags.insert("message_send".to_owned());
@@ -440,13 +443,15 @@ impl Harness {
         // A drawing question needs a pad on this screen and a model that
         // can see (`Harness::draw_available`). The prompt block and the
         // schema fields come from this one value, so they cannot disagree.
-        let draw = matches!(phase, Phase::Measure | Phase::Teach) && self.draw_available();
+        let draw =
+            matches!(phase, Phase::Measure | Phase::Teach) && self.draw_available(session_id);
         if draw {
             flags.insert("draw".to_owned());
         }
         // A picture from the web needs only the model that can see, to
         // choose it; the learner needs no pad to look at one.
-        let images = matches!(phase, Phase::Measure | Phase::Teach) && self.images_available();
+        let images =
+            matches!(phase, Phase::Measure | Phase::Teach) && self.images_available(session_id);
         if images {
             flags.insert("images".to_owned());
         }
@@ -481,7 +486,7 @@ impl Harness {
             }
         }
         let mut session_state =
-            Composer::session_state_with(state, Some(&self.saved_starting_point()));
+            Composer::session_state_with(state, Some(&self.default_starting_point(session_id)));
         if !notes.is_empty() {
             session_state.push_str("\n## This device\n");
             for note in notes {
@@ -499,7 +504,7 @@ impl Harness {
                 .clone()
                 .unwrap_or_else(|| "workspace".into()),
         );
-        self.apply_writing_style(&mut flags, &mut base);
+        self.apply_writing_style(session_id, &mut flags, &mut base);
         let active: Vec<String> = state
             .active_plugins
             .iter()
@@ -645,7 +650,11 @@ impl Harness {
         crate::graph::read::learner_state(&map, memory, state.goal.as_ref(), state.brief.as_ref())
     }
 
-    pub(crate) fn compose_planner(&self, state: &SessionState) -> Result<String, Error> {
+    pub(crate) fn compose_planner(
+        &self,
+        session_id: &str,
+        state: &SessionState,
+    ) -> Result<String, Error> {
         let composer = Composer::new(&self.repo);
         let mut flags = HashSet::new();
         flags.insert("levels".to_owned());
@@ -677,9 +686,9 @@ impl Harness {
         let mut values = TemplateValues::new();
         values.set(
             "session_state",
-            Composer::session_state_with(state, Some(&self.saved_starting_point())),
+            Composer::session_state_with(state, Some(&self.default_starting_point(session_id))),
         );
-        self.apply_writing_style(&mut flags, &mut values);
+        self.apply_writing_style(session_id, &mut flags, &mut values);
         values.set("hunt.state", state.hunt_state());
         values.set(
             "hunt",
@@ -806,7 +815,7 @@ impl Harness {
             let mut messages = replay::conversation_with(
                 &ops,
                 Some(&self.repo),
-                self.role_vision(ModelRole::Tutor) != Some(false),
+                self.role_vision(session_id, ModelRole::Tutor) != Some(false),
                 true,
                 &state.completed_sections,
                 Some(&self.image_candidates),
@@ -816,7 +825,7 @@ impl Harness {
             // Compact once the conversation itself (not the system prompt,
             // which compaction can't shrink) passes a fifth of the window:
             // a lesson needs its recent turns, not a long verbatim history.
-            let window = self.context_window(ModelRole::Tutor);
+            let window = self.context_window(session_id, ModelRole::Tutor);
             if !compacted && replay::estimate_tokens("", &messages) > window / 5 {
                 compacted = true;
                 if self.compact(session_id, &ops, window).await? {
@@ -1253,7 +1262,7 @@ impl Harness {
         };
         let explore_forced = settled && opt_str(args, "explore").is_some_and(|e| e != "off");
         let depth = opt_str(args, "depth").unwrap_or("solid");
-        let saved = lock(&self.config).settings.starting_point.clone();
+        let saved = self.default_starting_point(session_id);
         let point = opt_str(args, "startingPoint").unwrap_or(match saved.as_str() {
             p @ ("measure" | "quick" | "new") => p,
             _ => "measure",
@@ -1356,7 +1365,7 @@ impl Harness {
                     "the learner chose \"I don't know\": there is no drawing to grade, and that answer is already recorded",
                 ));
             }
-            match self.drawing_score(&question, args, parsed) {
+            match self.drawing_score(session_id, &question, args, parsed) {
                 Ok(score) => {
                     grade.grader = crate::learner::Grader::Vision;
                     grade.score = Some(score);
@@ -1393,11 +1402,12 @@ impl Harness {
     /// the verdict must be the one they give ([`crate::drawing::grade`]).
     fn drawing_score(
         &self,
+        session_id: &str,
         question: &Value,
         args: &Value,
         verdict: crate::learner::Verdict,
     ) -> Result<u8, String> {
-        if self.role_vision(ModelRole::Tutor) == Some(false) {
+        if self.role_vision(session_id, ModelRole::Tutor) == Some(false) {
             return Err(
                 "this model can't see the drawing, so it can't grade it. Tell the learner that the Tutor model has to be one that reads images, and record no verdict until it is"
                     .into(),
@@ -2553,7 +2563,7 @@ impl Harness {
                 session_id: session_id.to_owned(),
                 platform: state.platform.clone(),
                 // The tutor and the coach both run on the tutor role.
-                vision: self.role_vision(ModelRole::Tutor) != Some(false),
+                vision: self.role_vision(session_id, ModelRole::Tutor) != Some(false),
             },
         );
         let out = fut.await;
@@ -2606,22 +2616,32 @@ impl Harness {
     /// Create a Learn session from the learner's opening message and run the
     /// first tutor turn.
     pub async fn start_teaching(self: &Arc<Self>, text: &str) -> Result<SessionSummary, Error> {
-        self.start_teaching_with(text, &[]).await
+        self.start_teaching_with(text, &[], SessionSettings::default())
+            .await
     }
 
-    /// As [`start_teaching`], with the attachments chosen on Home.
+    /// As [`start_teaching`], with the attachments and the session's own
+    /// settings chosen on Home.
     pub async fn start_teaching_with(
         self: &Arc<Self>,
         text: &str,
         attachments: &[crate::sessions::Attachment],
+        settings: SessionSettings,
     ) -> Result<SessionSummary, Error> {
         let text = text.trim();
         if text.is_empty() {
             return Err(Error::Invalid("message is empty".into()));
         }
-        self.check_vision(attachments)?;
-        lock(&self.config).resolve(ModelRole::Tutor)?;
+        let settings = self.checked_session_settings(settings).await?;
+        let tutor = lock(&self.config).resolve_with(Some(&settings.roles), ModelRole::Tutor)?;
+        self.check_vision(self.choice_vision(&tutor), attachments)?;
         let summary = self.store.create(Mode::Learn, text)?;
+        let kept = lock(&self.session_settings).set(&summary.id, settings);
+        if let Err(e) = kept {
+            // Never start on other models than the ones chosen.
+            let _ = self.store.delete(&summary.id);
+            return Err(e);
+        }
         self.emit(
             &summary.id,
             AgentEvent::Session {
@@ -2652,7 +2672,7 @@ impl Harness {
         if text.is_empty() {
             return Err(Error::Invalid("message is empty".into()));
         }
-        self.check_vision(attachments)?;
+        self.check_vision(self.role_vision(session_id, ModelRole::Tutor), attachments)?;
         let guard = self.turn_lock(session_id);
         let _turn = guard.lock().await;
         self.deliver_learner_message(session_id, text, attachments)
@@ -2759,17 +2779,16 @@ impl Harness {
     }
 
     /// Image attachments are refused up front when the Tutor model is known
-    /// to lack vision; the composer asks first. A linked library
-    /// that no longer exists is refused the same way, before anything is
-    /// written.
+    /// to lack vision (`vision` is `Some(false)`); the composer asks first. A
+    /// linked library that no longer exists is refused the same way, before
+    /// anything is written.
     pub(crate) fn check_vision(
         &self,
+        vision: Option<bool>,
         attachments: &[crate::sessions::Attachment],
     ) -> Result<(), Error> {
         crate::library::check_attachments(&self.repo, attachments)?;
-        if attachments.iter().any(|a| a.kind == "image")
-            && self.role_vision(ModelRole::Tutor) == Some(false)
-        {
+        if vision == Some(false) && attachments.iter().any(|a| a.kind == "image") {
             return Err(Error::Invalid(
                 "this model can't see images; send without them or choose another Tutor model"
                     .into(),
@@ -2810,7 +2829,7 @@ impl Harness {
                         .into_iter()
                         .map(|s| s.image)
                         .collect();
-                    self.check_vision(&images)?;
+                    self.check_vision(self.role_vision(session_id, ModelRole::Tutor), &images)?;
                     self.commit_attachments(&images)?;
                 }
                 content

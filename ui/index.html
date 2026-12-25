@@ -110,6 +110,7 @@
             <div class="menu" id="session-menu-list" role="menu" aria-labelledby="session-menu" hidden>
               <button class="menu-item" id="workspace-attach" type="button" role="menuitem">Attach folder…</button>
               <button class="menu-item" id="workspace-detach" type="button" role="menuitem">Detach</button>
+              <button class="menu-item" id="session-settings-open" type="button" role="menuitem">Session settings…</button>
               <button class="menu-item" id="fullscreen-toggle" type="button" role="menuitem">Full screen</button>
             </div>
           </div>
@@ -164,6 +165,9 @@
           <span class="head-word" id="practice-word">Practice</span>
           <button class="btn text pad-toggle" id="practice-pad-toggle" type="button" aria-controls="pad" aria-expanded="false" aria-label="Scratch pad" title="Scratch pad" hidden>
             <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></svg>
+          </button>
+          <button class="btn text head-icon" id="practice-settings" type="button" aria-haspopup="dialog" aria-label="Session settings" title="Session settings">
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></svg>
           </button>
           <button class="btn text" id="practice-fullscreen" type="button">Full screen</button>
           <p class="head-status" id="practice-status" role="status"></p>
@@ -279,6 +283,9 @@
     <div class="composer-row">
       <button class="btn attach" id="add-files" type="button" aria-label="Add files"><span aria-hidden="true">+</span></button>
       <textarea id="prompt" class="input" rows="1" aria-labelledby="hero" aria-describedby="prompt-hint"></textarea>
+      <button class="btn attach gear" id="session-gear" type="button" aria-haspopup="dialog" aria-label="Settings for this session" title="Settings for this session">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" /><circle cx="12" cy="12" r="3" /></svg>
+      </button>
       <button class="btn primary" id="send" type="submit">Start</button>
     </div>
     <div class="menu add-menu" id="add-menu" role="menu" aria-labelledby="add-files" hidden></div>
@@ -630,6 +637,38 @@
         </fieldset>
       </section>
     </div>
+    </div>
+  </dialog>
+
+  <dialog class="settings" id="session-settings" aria-labelledby="session-settings-heading">
+    <div class="settings-col">
+      <div class="settings-head">
+        <h2 id="session-settings-heading">Settings for this session</h2>
+        <form method="dialog"><button class="btn text" value="close">Close</button></form>
+      </div>
+      <section class="settings-section" aria-labelledby="own-models-heading">
+        <h2 id="own-models-heading">Models</h2>
+        <p class="help">What you leave alone follows Settings.</p>
+        <div id="own-models"></div>
+      </section>
+      <section class="settings-section" aria-labelledby="own-learning-heading">
+        <h2 id="own-learning-heading">Learning</h2>
+        <div class="field" id="own-starting">
+          <label for="own-starting-point">Starting point</label>
+          <select class="input" id="own-starting-point"></select>
+        </div>
+        <label class="own-toggle"><input type="checkbox" id="own-writing-on" /> Write to me differently in this session</label>
+        <div class="field" id="own-writing-field" hidden>
+          <label for="own-writing">How I should write to you</label>
+          <textarea class="input resizable" id="own-writing" rows="4" maxlength="2000"></textarea>
+          <p class="help">Used here instead of the text in Settings. Leave it empty for my usual style.</p>
+        </div>
+      </section>
+      <div class="actions">
+        <button class="btn primary" id="own-save" type="button">Use for this session</button>
+        <button class="btn text" id="own-reset" type="button">Go back to Settings for everything</button>
+      </div>
+      <p class="status" id="own-status" role="status"></p>
     </div>
   </dialog>
 

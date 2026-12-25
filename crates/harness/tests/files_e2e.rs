@@ -79,6 +79,7 @@ async fn attachments_reach_the_model_and_grant_only_the_picked_outside_file() {
         .start_teaching_with(
             "Help me with these",
             &[image.clone(), mention.clone(), picked.clone()],
+            Default::default(),
         )
         .await
         .unwrap()

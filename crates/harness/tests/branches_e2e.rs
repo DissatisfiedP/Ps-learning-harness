@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use common::*;
 use harness::state::Phase;
-use harness::{Harness, Op};
+use harness::{Harness, Op, SessionSettings};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
@@ -141,6 +141,11 @@ async fn a_branching_plan_forks_at_approval_and_merges_once_when_both_branches_e
         1,
         "nothing forks before approval"
     );
+    let own = SessionSettings {
+        writing_style: Some("Short sentences.".into()),
+        ..Default::default()
+    };
+    h.set_session_settings(&origin, own.clone()).await.unwrap();
 
     // Approve: the origin keeps `dc` and asks its first check; `ac` becomes a
     // new session that does not run.
@@ -158,6 +163,11 @@ async fn a_branching_plan_forks_at_approval_and_merges_once_when_both_branches_e
     assert_eq!(children.len(), 1, "{children:?}");
     let (fork, track) = children[0].clone();
     assert_eq!(track, "ac");
+    assert_eq!(
+        h.session_settings(&fork),
+        own,
+        "a fork keeps the origin's own settings"
+    );
 
     let o = h.session_state(&origin).unwrap();
     assert_eq!(o.phase, Phase::Teach);
@@ -291,6 +301,7 @@ async fn a_branching_plan_forks_at_approval_and_merges_once_when_both_branches_e
     assert_eq!(merge.len(), 1);
     assert_eq!(merges(&h), merge, "listing again creates nothing");
     let merge = merge[0].clone();
+    assert_eq!(h.session_settings(&merge), own, "and so does the merge");
 
     let m = h.session_state(&merge).unwrap();
     assert_eq!(m.phase, Phase::Teach);

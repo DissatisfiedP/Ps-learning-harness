@@ -477,7 +477,7 @@ impl Harness {
                         true,
                     )
                 } else {
-                    self.research_tool(&kind, c, &mut page_images, &mut videos)
+                    self.research_tool(sid, &kind, c, &mut page_images, &mut videos)
                         .await
                 };
                 let (content, is_error) = match step {
@@ -537,6 +537,7 @@ impl Harness {
 
     async fn research_tool(
         &self,
+        sid: &str,
         task_kind: &str,
         call: &ToolCall,
         page_images: &mut usize,
@@ -618,8 +619,8 @@ impl Harness {
                     Err(e) => fail(e.to_string()),
                 }
             }
-            "source_page_image" => self.source_page_image(args, page_images).await,
-            "library_page_image" => self.library_page_image(args, page_images).await,
+            "source_page_image" => self.source_page_image(sid, args, page_images).await,
+            "library_page_image" => self.library_page_image(sid, args, page_images).await,
             "library_list" | "library_search" | "library_read" => {
                 match self.library_tool(&call.name, args).await {
                     Exec::Done { content, is_error } => ResearchStep::Result(content, is_error),
@@ -641,7 +642,12 @@ impl Harness {
     /// A page that has a text layer is sent back as a `source_read` hint
     /// instead, a model that can't see images gets words saying so, and at
     /// most [`MAX_PAGE_IMAGES_PER_RUN`] images reach one run.
-    async fn source_page_image(&self, args: &Value, page_images: &mut usize) -> ResearchStep {
+    async fn source_page_image(
+        &self,
+        sid: &str,
+        args: &Value,
+        page_images: &mut usize,
+    ) -> ResearchStep {
         let fail = |e: String| ResearchStep::Result(format!("source_page_image failed: {e}"), true);
         let Some(page) = page_arg(args) else {
             return fail("`page` must be a page number of 1 or more".into());
@@ -683,6 +689,7 @@ impl Harness {
         };
         let source = path.or(url).unwrap_or_default();
         self.page_image_step(
+            sid,
             PageShot {
                 tool: "source_page_image",
                 bytes,
@@ -704,7 +711,12 @@ impl Harness {
     /// synced library holds only text). The index and the page-tagged text
     /// decide whether the page is a scan, so nothing is re-extracted; the
     /// rest is [`Self::source_page_image`]'s path, sharing its per-run cap.
-    async fn library_page_image(&self, args: &Value, page_images: &mut usize) -> ResearchStep {
+    async fn library_page_image(
+        &self,
+        sid: &str,
+        args: &Value,
+        page_images: &mut usize,
+    ) -> ResearchStep {
         let fail =
             |e: String| ResearchStep::Result(format!("library_page_image failed: {e}"), true);
         let Some(page) = page_arg(args) else {
@@ -730,6 +742,7 @@ impl Harness {
             ),
             Ok(Ok(crate::library::PageSource::Scan { bytes, max_bytes })) => {
                 self.page_image_step(
+                    sid,
                     PageShot {
                         tool: "library_page_image",
                         bytes: Arc::new(bytes),
@@ -752,7 +765,12 @@ impl Harness {
     /// a page with a text layer is sent back as a hint to read it as text, a
     /// model that can't see images gets words saying so, and at most
     /// [`MAX_PAGE_IMAGES_PER_RUN`] images reach one run.
-    async fn page_image_step(&self, shot: PageShot, page_images: &mut usize) -> ResearchStep {
+    async fn page_image_step(
+        &self,
+        sid: &str,
+        shot: PageShot,
+        page_images: &mut usize,
+    ) -> ResearchStep {
         let PageShot {
             tool,
             bytes,
@@ -763,7 +781,7 @@ impl Harness {
             caption,
         } = shot;
         let fail = |e: String| ResearchStep::Result(format!("{tool} failed: {e}"), true);
-        match page_decision(scanned, self.role_vision(ModelRole::Reader)) {
+        match page_decision(scanned, self.role_vision(sid, ModelRole::Reader)) {
             PageDecision::TextLayer => ResearchStep::Result(text_hint, false),
             PageDecision::NoVision => ResearchStep::Result(
                 format!(
@@ -817,7 +835,7 @@ impl Harness {
         let ops = self.store.ops(sid)?;
         let mut state = replay_state(&ops);
         state.learner_state = self.learner_state(&state);
-        let mut system = self.compose_planner(&state)?;
+        let mut system = self.compose_planner(sid, &state)?;
         system.push_str(&self.library_prompt(&ops, "planner")?);
         let mut tools = tools::planner_tools();
         if self.video_on() {
@@ -828,7 +846,7 @@ impl Harness {
         let mut messages = replay::conversation_with(
             &ops,
             Some(&self.repo),
-            self.role_vision(ModelRole::Planner) != Some(false),
+            self.role_vision(sid, ModelRole::Planner) != Some(false),
             true,
             &state.completed_sections,
             // The planner chooses no image: a search's candidates replay

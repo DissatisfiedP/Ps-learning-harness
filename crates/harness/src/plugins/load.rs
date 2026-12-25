@@ -11,7 +11,6 @@ use super::install::{
     self, FolderPlugin, IndexPlugin, IndexVersion, LockEntry, LockSource, Registry, RegistryStatus,
 };
 use super::{LuauPlugin, Plugin, PluginInfo, PluginRegistry, PluginSource};
-use crate::config::ModelRole;
 use crate::replay::replay_state;
 use crate::{lock, Error, Harness};
 
@@ -700,13 +699,6 @@ impl Harness {
             );
         }
         serde_json::to_string_pretty(&Value::Array(hits)).unwrap_or_default()
-    }
-
-    /// Role vision capability: `None` means the catalog doesn't say.
-    pub fn role_vision(&self, role: ModelRole) -> Option<bool> {
-        let choice = lock(&self.config).resolve(role).ok()?;
-        self.model_info(choice.provider, &choice.model)
-            .and_then(|m| m.capabilities.vision)
     }
 }
 

@@ -583,6 +583,7 @@ impl Harness {
     /// The coach's system prompt and tools for the current state.
     pub(crate) fn compose_coach(
         &self,
+        session_id: &str,
         ops: &[Op],
         s: &PracticeState,
     ) -> Result<(String, Vec<ToolSpec>), Error> {
@@ -600,7 +601,7 @@ impl Harness {
         // which a misread drawing can be caught), a pad on this screen and
         // a model that can see. The card tools belong to a deck alone.
         let cards = s.is_cards();
-        let draw = s.format() == Format::Stream && self.draw_available();
+        let draw = s.format() == Format::Stream && self.draw_available(session_id);
         // A drawing problem posed while the pad was there is concluded with
         // `criteria` wherever the session is now open.
         let drawing_owed = s.open().is_some_and(ProblemRecord::is_draw);
@@ -609,7 +610,7 @@ impl Harness {
         }
         // A picture from the web can go with any problem or feedback; a
         // card is a line of text and takes none.
-        let images = !cards && self.images_available();
+        let images = !cards && self.images_available(session_id);
         if images {
             flags.insert("images".into());
         }
@@ -618,7 +619,7 @@ impl Harness {
         }
         let mut values = TemplateValues::new();
         values.set("session_state", calibrated.1);
-        self.apply_writing_style(&mut flags, &mut values);
+        self.apply_writing_style(session_id, &mut flags, &mut values);
         let composer = Composer::new(&self.repo);
         let mut system = composer.compose_coach(&values, &flags)?;
 
@@ -693,18 +694,18 @@ impl Harness {
             // Until the plan is posed, nothing the coach writes is the
             // learner's to read.
             let hide = !s.writing().is_empty();
-            let (system, tools) = self.compose_coach(&ops, &s)?;
+            let (system, tools) = self.compose_coach(session_id, &ops, &s)?;
             let mut messages = replay::conversation_with(
                 &ops,
                 Some(&self.repo),
-                self.role_vision(ModelRole::Tutor) != Some(false),
+                self.role_vision(session_id, ModelRole::Tutor) != Some(false),
                 true,
                 // Practice has no sections: every picture stays.
                 &[],
                 Some(&self.image_candidates),
             );
             ensure_user_last(&mut messages);
-            let window = self.context_window(ModelRole::Tutor);
+            let window = self.context_window(session_id, ModelRole::Tutor);
             if !compacted && replay::estimate_tokens("", &messages) > window / 5 {
                 compacted = true;
                 if self.compact(session_id, &ops, window).await? {

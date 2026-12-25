@@ -64,6 +64,13 @@
 //              page, a video job's line in each state, its Cancel, its notes
 //              attaching as the closed disclosure, research and planner
 //              lines unchanged.
+//   settings   Settings → Models: changing the model keeps the reasoning
+//              effort (or takes the nearest one offered), "Use this model"
+//              leaves "Other roles" open and the other roles' edits alone;
+//              Home's gear: a new session's own model, starting point and
+//              writing go with start_teaching, come back when it is refused
+//              and are gone after; More → Session settings… and the Practice
+//              gear change a running session.
 //
 // Exit code 0 when every check passes. Usage: run.js [ipc|placement|sync|library]...
 
@@ -3306,7 +3313,125 @@ async function anchoring() {
   console.log(`anchoring: scrolling up through never-laid-out history moves the page being read by ${held}px with the anchor shim (${loose}px without)`);
 }
 
-const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase, 'question-multi': questionMulti, 'question-draw': questionDraw, 'practice-cards': practiceCards, 'practice-draw': practiceDraw, anchoring };
+async function settingsCase() {
+  const ROLES = '&roles=1';
+  let page = await openApp('none', { query: `${ROLES}&startRefused=1` });
+  const set = (id, value, event = 'change') => `(() => { const e = document.getElementById('${id}'); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('${event}', { bubbles: true })); })()`;
+  const pick = (id, model) => set(id, model, 'input');
+  const val = (id) => page.evaluate(`document.getElementById('${id}').value`);
+  const act = (role, name) => `document.querySelector('#model-form .role[data-role="${role}"] [data-act="${name}"]')`;
+  const opened = (id) => page.evaluate(`document.getElementById('${id}').open`);
+
+  // Settings: the effort survives a change of model.
+  await page.evaluate(click('open-settings'));
+  await until('the Tutor effort', () => page.evaluate(`document.getElementById('effort-tutor')?.value === 'high'`));
+  await page.evaluate(pick('model-tutor', 'other'));
+  expect(await val('effort-tutor') === 'high', `effort after changing the model: ${await val('effort-tutor')}`);
+  await page.evaluate(pick('model-tutor', 'small'));
+  expect(await val('effort-tutor') === 'medium', `effort on a model without high: ${await val('effort-tutor')}`);
+  await page.evaluate(pick('model-tutor', 'other'));
+  expect(await val('effort-tutor') === 'high', `effort back on a model with high: ${await val('effort-tutor')}`);
+
+  // Saving one role leaves the list open, the other roles' edits alone, and the focus where it was.
+  await page.evaluate(`document.querySelector('#model-form .roles-optional').open = true`);
+  await page.evaluate(pick('model-reader', 'small'));
+  await page.evaluate(pick('model-planner', 'other'));
+  expect(await val('effort-planner') === 'medium', `a role with no effort yet: ${await val('effort-planner')}`);
+  await page.evaluate(`(${act('planner', 'save')}.focus(), ${act('planner', 'save')}.click())`);
+  await until('the saved planner', () => page.evaluate(`/Saved/.test(document.querySelector('#model-form .role[data-role="planner"] .status').textContent) && !${act('planner', 'clear')}.disabled`));
+  const after = await page.evaluate(`({ open: document.querySelector('#model-form .roles-optional').open, reader: document.getElementById('model-reader').value,
+    tutor: document.getElementById('model-tutor').value, focus: document.activeElement === ${act('planner', 'save')} })`);
+  expect(after.open && after.reader === 'small' && after.tutor === 'other' && after.focus, `after "Use this model": ${JSON.stringify(after)}`);
+  expect(JSON.stringify(await page.evaluate(lastCall('set_role_model'))) === JSON.stringify({ role: 'planner', choice: { provider: 'anthropic', model: 'other', effort: 'medium' } }), 'set_role_model carries the choice');
+  await page.shot('settings-roles');
+  await page.evaluate(closeSettings);
+
+  // Home's gear.
+  const openGear = async () => {
+    await page.evaluate(click('session-gear'));
+    await until('the session settings', () => opened('session-settings'));
+  };
+  const tick = (role) => `document.querySelector('#own-models .role[data-role="${role}"] input[type="checkbox"]').click()`;
+  await openGear();
+  await page.evaluate(tick('tutor'));
+  await until('the Tutor fields', () => page.evaluate(`document.getElementById('effort-own-tutor')?.value === 'high'`));
+  await page.evaluate(pick('model-own-tutor', 'small'));
+  await page.evaluate(set('own-starting-point', 'new'));
+  await page.evaluate(click('own-writing-on'));
+  await page.evaluate(set('own-writing', ' Short sentences. ', 'input'));
+  await page.shot('session-settings');
+  await page.evaluate(click('own-save'));
+  await until('the dialog to close', async () => !(await opened('session-settings')));
+  const gear = await page.evaluate(`(() => { const g = document.getElementById('session-gear'); return { name: g.getAttribute('aria-label'), focus: document.activeElement === g }; })()`);
+  expect(gear.name === 'Settings for this session (changed)' && gear.focus, `the gear: ${JSON.stringify(gear)}`);
+  await page.shot('home-gear-changed');
+
+  // Refused: the text and the settings come back. Then it starts, and the next session starts clean.
+  const own = { roles: { tutor: { provider: 'anthropic', model: 'small', effort: 'medium' } }, startingPoint: 'new', writingStyle: 'Short sentences.' };
+  await page.evaluate(fill('prompt', 'Circuits'));
+  await page.evaluate(submit('composer'));
+  await until('the refusal', () => page.evaluate(`document.getElementById('prompt-error').textContent === 'the core said no'`));
+  expect(await val('prompt') === 'Circuits' && (await page.evaluate(`document.getElementById('session-gear').classList.contains('changed')`)), 'a refused start keeps the text and the settings');
+  await page.evaluate(submit('composer'));
+  await until('the second start', () => page.evaluate(`window.__bridge.log.filter((c) => c.cmd === 'start_teaching').length === 2`));
+  const starts = await page.evaluate(`window.__bridge.log.filter((c) => c.cmd === 'start_teaching').map((c) => c.args.settings)`);
+  expect(starts.every((s) => JSON.stringify(s) === JSON.stringify(own)), `start_teaching settings: ${JSON.stringify(starts)}`);
+  await until('the session', () => page.evaluate(`${lastCall('session_settings')}?.sessionId === 'N1'`));
+  expect(!(await page.evaluate(`document.getElementById('session-gear').getClientRects().length > 0`)), 'the gear is on Home only');
+  await page.evaluate(click('back'));
+  expect((await page.evaluate(`document.getElementById('session-gear').getAttribute('aria-label')`)) === 'Settings for this session', 'the next session starts from Settings');
+  let errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // A running session: More → Session settings…, then back to Settings.
+  page = await openApp('none', { query: `&fixture=learn${ROLES}` });
+  await until('the session list', () => page.evaluate(`Boolean(document.querySelector('#session-list .session-open'))`));
+  await page.evaluate(`document.querySelector('#session-list .session-open').click()`);
+  await until('the session', () => page.evaluate(`Boolean(document.querySelector('#timeline .debrief'))`));
+  const openMenu = async () => {
+    await page.evaluate(click('session-menu'));
+    await page.evaluate(click('session-settings-open'));
+    await until('the session settings', () => opened('session-settings'));
+  };
+  await openMenu();
+  const first = await page.evaluate(`({ starting: document.getElementById('own-starting').hidden, reset: document.getElementById('own-reset').hidden })`);
+  expect(first.starting && first.reset, `a running session's dialog: ${JSON.stringify(first)}`);
+  await page.evaluate(tick('reader'));
+  await until('the Reader fields', () => page.evaluate(`document.getElementById('model-own-reader')?.value === 'big' && document.getElementById('effort-own-reader').value === 'high'`));
+  await page.evaluate(click('own-save'));
+  await until('the saved session', async () => !(await opened('session-settings')));
+  expect(JSON.stringify(await page.evaluate(lastCall('set_session_settings'))) === JSON.stringify({ sessionId: 'L1', settings: { roles: { reader: { provider: 'anthropic', model: 'big', effort: 'high' } } } }), 'set_session_settings carries the Reader model');
+  await openMenu();
+  expect(await page.evaluate(`document.querySelector('#own-models .roles-optional').open && !document.getElementById('own-reset').hidden`), 'a changed role shows when the dialog opens again');
+  await page.evaluate(click('own-reset'));
+  await until('the reset session', async () => !(await opened('session-settings')));
+  expect(JSON.stringify((await page.evaluate(lastCall('set_session_settings'))).settings) === JSON.stringify({ roles: {} }), 'the reset clears everything');
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+
+  // Phones: the gear fits beside the field, and the Practice head holds its gear.
+  page = await openApp('none', { width: 320, height: 640, mobile: true, query: `&fixture=learn&practice=1${ROLES}` });
+  const fits = (id) => page.evaluate(`(() => { const r = document.getElementById('${id}').getBoundingClientRect(); return r.width >= 40 && r.left >= 0 && r.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth; })()`);
+  expect(await fits('session-gear') && await fits('send'), 'the gear and Start fit at 320 px');
+  await page.shot('home-gear-phone');
+  await until('the review cue', () => page.evaluate(shown('#review-cue')));
+  await page.evaluate(click('practise-due'));
+  await until('the problem', () => page.evaluate(shown('#practice-flow .problem')));
+  expect(await fits('practice-settings'), 'the Practice head holds its gear at 320 px');
+  expect(!(await page.evaluate(shown('#session-gear'))), 'the answer card has no gear');
+  await page.shot('practice-gear-phone');
+  await page.evaluate(click('practice-settings'));
+  await until('the session settings', () => opened('session-settings'));
+  await page.shot('session-settings-phone');
+  errors = await page.evaluate('window.__errors');
+  expect(errors.length === 0, `page errors: ${errors.join(' | ')}`);
+  await page.close();
+  console.log('settings: the effort survives a model change, "Use this model" keeps the roles open, Home\'s gear starts a session with its own settings (kept when refused, gone after), a running session\'s settings change and reset from More and the Practice head');
+}
+
+const cases = { ipc, placement, sync, library, map, session, reading, turn, offer, plugins: pluginsCase, practice, 'practice-set': practiceSet, 'practice-resume': practiceResume, exam, pad, 'pad-practice': padPractice, touch: touchCase, reminders: remindersCase, dictation: dictationCase, video: videoCase, 'question-multi': questionMulti, 'question-draw': questionDraw, 'practice-cards': practiceCards, 'practice-draw': practiceDraw, anchoring, settings: settingsCase };
 const wanted = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(cases);
 try {
   for (const name of wanted) {

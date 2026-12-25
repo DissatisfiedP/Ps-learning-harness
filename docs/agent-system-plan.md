@@ -209,6 +209,7 @@ docs/               architecture.md (source of truth), plugins.md (authoring spe
   - `session-index.json`: generated titles (derived);
   - `models-cache.json`: the model list each provider last returned plus the trimmed models.dev metadata (6 h per provider, 7 d for the catalog; scoped to the base URL it came from);
   - `workspaces.json`: session → absolute workspace folder;
+  - `session-settings.json`: session → its own models, starting point and writing instructions, where they differ from `settings.json`;
   - `plugins/<id>/<sha256>/`: installed packages; `registry-cache/<sha256(url)>.json`: cached indexes.
 - **Tool calling** in all three wires, with native-block replay and prompt caching.
 - **Model roles** (arch §4.22): Tutor required, others fall back to it; Settings role cards with test button and usage.

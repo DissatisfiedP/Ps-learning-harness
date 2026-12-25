@@ -287,17 +287,23 @@ impl Config {
         Ok(())
     }
 
-    /// Resolve a role to a usable model choice. An unset role falls back to
-    /// the Tutor model; if Tutor itself is unset, this is the single required
-    /// setting that blocks all agents.
+    /// Resolve a role to a usable model choice from Settings alone.
     pub fn resolve(&self, role: ModelRole) -> Result<ModelChoice, Error> {
-        if let Some(choice) = self.settings.roles.get(role) {
-            return Ok(choice.clone());
-        }
-        self.settings
-            .roles
-            .tutor
-            .clone()
+        self.resolve_with(None, role)
+    }
+
+    /// Resolve a role to a usable model choice, a session's `own` choices
+    /// first. A role set in neither place falls back to the Tutor model; if
+    /// Tutor itself is unset, this is the single required setting that blocks
+    /// all agents.
+    pub fn resolve_with(&self, own: Option<&Roles>, role: ModelRole) -> Result<ModelChoice, Error> {
+        let pick = |role: ModelRole| {
+            own.and_then(|o| o.get(role))
+                .or_else(|| self.settings.roles.get(role))
+        };
+        pick(role)
+            .or_else(|| pick(ModelRole::Tutor))
+            .cloned()
             .ok_or_else(|| Error::Invalid("choose a Tutor model in Settings".into()))
     }
 }

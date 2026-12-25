@@ -20,6 +20,7 @@ import { ensurePrism } from './highlight.js';
 import { ensureKatex, plainText } from './markdown.js';
 import { enterSession, initFocus, leaveSession, NUDGE_TEXT, nudgeEl, refreshFullscreen, takeNudge, toggleFullscreen } from './focus.js';
 import { initSettings, loadConfig, openSettings, refreshReminders } from './settings.js';
+import { hasOwnSettings, initSessionSettings, openSessionSettings } from './sessionsettings.js';
 import { initSync } from './sync.js';
 import { LiveReply, assistantEl, userEl } from './reply.js';
 import { affectsState, applyHuntStates, applyOp, createTimeline, isPending } from './timeline.js';
@@ -76,6 +77,7 @@ const els = {
   sessionMenuList: $('#session-menu-list'),
   workspaceAttach: $('#workspace-attach'),
   workspaceDetach: $('#workspace-detach'),
+  sessionSettings: $('#session-settings-open'),
   fullscreenToggle: $('#fullscreen-toggle'),
   workspaceStatus: $('#workspace-status'),
   planToggle: $('#plan-toggle'),
@@ -100,6 +102,7 @@ const els = {
   composer: $('#composer'),
   prompt: $('#prompt'),
   send: $('#send'),
+  sessionGear: $('#session-gear'),
   promptError: $('#prompt-error'),
   homeSlot: $('#home-composer-slot'),
   dockSlot: $('#dock-composer-slot'),
@@ -115,6 +118,7 @@ const els = {
   mapError: $('#map-error'),
   practice: $('#practice'),
   practiceFullscreen: $('#practice-fullscreen'),
+  practiceSettings: $('#practice-settings'),
   promptLabel: $('#prompt-label'),
   mapFormat: $('#map-format'),
   reviewCue: $('#review-cue'),
@@ -142,6 +146,8 @@ const state = {
   loading: null, // { id, events, wasRunning } while load_session runs
   turns: new Map(), // sessionId -> Set of running agents ("tutor" | "planner")
   config: { providers: [], settings: {} },
+  draftSettings: null, // Home's gear: the next session's own settings (null: none)
+  ownSettings: null, // the open session's own settings; on Home, `draftSettings`
   homeScroll: 0,
   lastAnnounce: 0,
   lastAnnounceKind: '', // 'exercise' for a question/choice announcement
@@ -319,17 +325,84 @@ function headStatus(text) {
 
 // ---------- config / model ----------
 
-function modelReady() {
+/** Whether the Tutor model of Settings, or of `own` (a session's settings) over it, can run. */
+function modelReady(own = null) {
   const { providers, settings } = state.config;
-  const m = settings.roles?.tutor;
+  const m = own?.roles?.tutor ?? settings.roles?.tutor;
   return Boolean(m && providers.find((p) => p.id === m.provider)?.source);
 }
 
 function applyConfig(config) {
   state.config = config;
   dictationConfigured(config.settings);
-  els.notice.hidden = modelReady();
-  refreshVision();
+  els.notice.hidden = modelReady(state.draftSettings);
+  refreshOwnSettings();
+}
+
+// ---------- a session's own settings ----------
+
+let ownAsk = 0;
+
+/** Reads what the open session (or, on Home, the next one) runs on: its own settings, and whether its model sees images. */
+async function refreshOwnSettings() {
+  const ask = ++ownAsk;
+  const sessionId = practice.isOpen() ? practice.id() : state.current?.id ?? null;
+  // A session being started has no id yet; its `session` event asks again.
+  if (state.current && !sessionId) return;
+  state.ownSettings = sessionId ? null : state.draftSettings;
+  try {
+    const [vision, own] = await Promise.all([
+      call('vision_capabilities', sessionId ? { sessionId } : { settings: state.draftSettings }),
+      sessionId ? call('session_settings', { sessionId }) : state.draftSettings,
+    ]);
+    if (ask !== ownAsk) return;
+    composer?.setVision(vision);
+    state.ownSettings = own;
+  } catch {
+    // Unknown vision warns about nothing; the core checks again on send.
+  }
+}
+
+function setDraftSettings(own) {
+  state.draftSettings = hasOwnSettings(own) ? own : null;
+  const label = state.draftSettings ? 'Settings for this session (changed)' : 'Settings for this session';
+  els.sessionGear.classList.toggle('changed', Boolean(state.draftSettings));
+  els.sessionGear.setAttribute('aria-label', label);
+  els.sessionGear.title = label;
+  els.notice.hidden = modelReady(state.draftSettings);
+}
+
+/** Home's gear: the settings of the session about to start. */
+function editDraftSettings() {
+  openSessionSettings({
+    own: state.draftSettings,
+    config: state.config,
+    isNew: true,
+    save: (own) => {
+      setDraftSettings(own);
+      setPromptError('');
+      refreshOwnSettings();
+    },
+  }).catch((e) => setPromptError(`Couldn’t open the session settings: ${message(e)}`));
+}
+
+/** A running session's settings; `report` shows a failure to open them. */
+async function editSessionSettings(sessionId, report) {
+  if (!sessionId) return;
+  try {
+    await openSessionSettings({
+      own: await call('session_settings', { sessionId }),
+      config: state.config,
+      isNew: false,
+      save: async (settings) => {
+        await call('set_session_settings', { sessionId, settings });
+        refreshOwnSettings();
+        announce('Session settings saved. They apply from the next reply.');
+      },
+    });
+  } catch (e) {
+    report(`Couldn’t open the session settings: ${message(e)}`);
+  }
 }
 
 // ---------- Home ----------
@@ -415,6 +488,8 @@ function setComposerContext(home) {
   }
   composer?.setMode('learn');
   els.composer.hidden = false;
+  els.sessionGear.hidden = !home;
+  refreshOwnSettings();
   setPromptError('');
 }
 
@@ -884,6 +959,7 @@ function onSessionSummary(summary) {
     sessions.upsert(summary);
     setTitle(s, summary.title);
     composer?.setSession(summary.id);
+    refreshOwnSettings();
     padRefresh();
     syncBusy();
     return;
@@ -1324,12 +1400,6 @@ async function onPluginsChanged() {
   }
 }
 
-function refreshVision() {
-  call('vision_capabilities')
-    .then((v) => composer?.setVision(v))
-    .catch(() => {});
-}
-
 // ---------- workspace (session folder) ----------
 
 function workspaceStatus(text, error = false) {
@@ -1343,6 +1413,7 @@ function renderWorkspace(s) {
   els.sessionMenuWrap.hidden = false;
   els.workspaceAttach.hidden = !availableHere;
   els.workspaceDetach.hidden = true;
+  els.sessionSettings.hidden = !availableHere;
   if (!availableHere) {
     els.headWorkspace.hidden = true;
     return;
@@ -1473,6 +1544,10 @@ function wireSessionMenu() {
   });
   els.workspaceAttach.addEventListener('click', attachWorkspaceFlow);
   els.workspaceDetach.addEventListener('click', detachWorkspaceFlow);
+  els.sessionSettings.addEventListener('click', () => {
+    closeSessionMenu({ restoreFocus: true });
+    editSessionSettings(state.current?.id, headStatus);
+  });
   els.fullscreenToggle.addEventListener('click', () => {
     closeSessionMenu({ restoreFocus: true });
     toggleFullscreen();
@@ -1897,7 +1972,7 @@ async function sendComment(event) {
   const s = state.current;
   const text = els.commentInput.value.trim();
   if (!text || !s?.id) return;
-  if (!modelReady()) {
+  if (!modelReady(state.ownSettings)) {
     els.commentStatus.textContent = 'Choose a model first.';
     return;
   }
@@ -2023,6 +2098,8 @@ function resume(s) {
 // ---------- sending ----------
 
 async function startLearn(text, attachments = []) {
+  const settings = state.draftSettings;
+  setDraftSettings(null);
   closeCurrent();
   const s = newView({ id: null, mode: 'learn', title: text });
   state.current = s;
@@ -2035,12 +2112,13 @@ async function startLearn(text, attachments = []) {
   focusQuiet(els.prompt);
   ensureKatex().catch(() => {});
   try {
-    const summary = await call('start_teaching', { text, attachments });
+    const summary = await call('start_teaching', { text, attachments, settings });
     if (state.current === s && !s.id && summary?.id) onSessionSummary(summary);
   } catch (e) {
     if (state.current === s && !s.id) {
-      // Nothing was saved (e.g. no model chosen): put the text back.
+      // Nothing was saved (e.g. no model chosen): put the text and the settings back.
       state.starting = false;
+      setDraftSettings(settings);
       showHome();
       els.prompt.value = text;
       composer?.restore(attachments);
@@ -2095,7 +2173,7 @@ async function submit(event) {
   }
   const text = els.prompt.value.trim();
   if (!text) return;
-  if (!modelReady()) {
+  if (!modelReady(state.ownSettings)) {
     setPromptError('Choose a model first.');
     openSettings({ to: 'model' });
     return;
@@ -2123,6 +2201,7 @@ const composerHost = {
   mount(slot, { sessionId, label, placeholder, focus = false }) {
     slot.append(els.composer);
     els.composer.hidden = false;
+    els.sessionGear.hidden = true;
     els.promptLabel.textContent = label;
     els.prompt.setAttribute('aria-labelledby', 'prompt-label');
     els.prompt.placeholder = placeholder;
@@ -2193,6 +2272,7 @@ function openNewPractice(summary) {
   closeCurrent();
   showPracticeScreen();
   practice.open({ summary });
+  refreshOwnSettings();
   syncBusy();
 }
 
@@ -2254,6 +2334,7 @@ async function openPractice(id, loading) {
   closeCurrent();
   showPracticeScreen();
   practice.open({ summary: sessions.get(id) ?? data, data, view });
+  refreshOwnSettings();
   state.loading = null;
   for (const ev of loading.events) practice.event(ev);
   syncBusy();
@@ -2501,6 +2582,9 @@ function wire() {
   });
   $('#open-settings').addEventListener('click', () => openSettings());
   $('#setup-button').addEventListener('click', () => openSettings({ to: 'providers' }));
+  initSessionSettings();
+  els.sessionGear.addEventListener('click', editDraftSettings);
+  els.practiceSettings.addEventListener('click', () => editSessionSettings(practice.id(), (text) => practice.say(text)));
   $('#sessions-retry').addEventListener('click', loadSessions);
   els.openMap.addEventListener('click', showMap);
   els.resumeSession.addEventListener('click', () => openSession(els.resumeSession.dataset.id));
@@ -2554,7 +2638,7 @@ async function start() {
   ]);
   if (config.error) setPromptError(`Couldn’t load your settings: ${config.error}`);
   else applyConfig(config);
-  refreshVision();
+  refreshOwnSettings();
   // Warm KaTeX and Prism core once the window is idle, not on the startup
   // path; Prism grammars still load only when a reply uses them.
   (window.requestIdleCallback ?? ((f) => setTimeout(f, 1500)))(() => {

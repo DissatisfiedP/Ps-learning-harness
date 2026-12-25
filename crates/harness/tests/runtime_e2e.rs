@@ -12,7 +12,9 @@ use common::*;
 use harness::plugins::{Plugin, PluginContext, ToolFuture, ToolOutcome};
 use harness::providers::{ProviderId, ToolSpec};
 use harness::state::Phase;
-use harness::{AgentEvent, Harness, Mode, Op, PluginManifest};
+use harness::{
+    AgentEvent, Harness, Mode, ModelChoice, ModelRole, Op, PluginManifest, Roles, SessionSettings,
+};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
@@ -1094,6 +1096,116 @@ async fn saved_writing_instructions_reach_the_tutor_until_cleared() {
     let bad = h.save_writing_style(&"x".repeat(2001)).unwrap_err();
     assert!(bad.to_string().contains("at most 2000"), "{bad}");
     assert_eq!(h.settings().writing_style, "");
+}
+
+/// A session's own settings (Home's gear, More → Session settings) win over
+/// Settings in that session only, survive a restart, and give way again once
+/// removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sessions_own_settings_apply_to_that_session_alone() {
+    let script = Arc::new(Script::default());
+    let release = Arc::new(Semaphore::new(0));
+    let base = serve(Arc::clone(&script), Arc::clone(&release)).await;
+    let (repo, config) = temp_dirs("session-settings");
+    let secrets = Arc::new(harness::secrets::SecretStore::memory());
+    let h = harness_with_secrets(&repo, &config, &base, Arc::clone(&secrets)).await;
+    h.save_writing_style("Write in French.").unwrap();
+
+    let model = |model: &str, effort: Option<&str>| ModelChoice {
+        provider: ProviderId::Deepseek,
+        model: model.into(),
+        effort: effort.map(Into::into),
+    };
+    let own = SessionSettings {
+        roles: Roles {
+            tutor: Some(model(" own-tutor ", Some("high"))),
+            ..Default::default()
+        },
+        starting_point: Some("new".into()),
+        writing_style: Some("Write in Arabic.".into()),
+    };
+    let last = || script.requests_of("tutor").pop().unwrap();
+    let s = &*script;
+
+    // Refused settings start nothing.
+    let bad = SessionSettings {
+        starting_point: Some("sometimes".into()),
+        ..Default::default()
+    };
+    assert!(h.start_teaching_with("Circuits", &[], bad).await.is_err());
+    assert!(h.list_sessions().unwrap().is_empty());
+
+    s.push("tutor", Reply::Text("Hello."));
+    let mine = h
+        .start_teaching_with("Circuits", &[], own.clone())
+        .await
+        .unwrap()
+        .id;
+    let body = last();
+    assert_eq!(body["model"], "own-tutor");
+    assert_eq!(body["reasoning_effort"], "high");
+    let text = body.to_string();
+    assert!(text.contains("Write in Arabic.") && !text.contains("Write in French."));
+
+    // Another session follows Settings.
+    s.push("tutor", Reply::Text("Bonjour."));
+    h.start_teaching("Optics").await.unwrap();
+    let body = last();
+    assert_eq!(body["model"], "fake-tutor");
+    assert!(body.get("reasoning_effort").is_none(), "{body}");
+    assert!(body.to_string().contains("Write in French."));
+
+    // After a restart they still hold. The goal takes the session's starting
+    // point, and an unset role falls back to the session's own Tutor model.
+    drop(h);
+    let h = Arc::new(Harness::open_with_secrets(&repo, &config, secrets).unwrap());
+    s.push(
+        "tutor",
+        Reply::Calls(
+            "",
+            vec![(
+                "g1",
+                "goal_set",
+                json!({ "goal": "Circuits", "purpose": "curiosity", "successLooksLike": ["x"],
+                    "materials": [], "outOfScope": [], "preferences": [], "orientationFirst": false }),
+            )],
+        ),
+    );
+    s.push("tutor", Reply::Text("Recorded."));
+    s.push("title", Reply::Text("Circuits"));
+    h.send_learner_message(&mine, "Go on").await.unwrap();
+    assert_eq!(last()["model"], "own-tutor");
+    assert_eq!(h.session_state(&mine).unwrap().starting_point(), "new");
+    // The scope research waits for `release`; the title doesn't.
+    for _ in 0..100 {
+        if !script.requests_of("title").is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(script.requests_of("title")[0]["model"], "own-tutor");
+
+    // Changed while the session is open, then removed: the next turn uses it.
+    let mut changed = h.session_settings(&mine);
+    changed
+        .roles
+        .set(ModelRole::Tutor, Some(model("other-tutor", None)));
+    h.set_session_settings(&mine, changed).await.unwrap();
+    s.push("tutor", Reply::Text("Sure."));
+    h.send_learner_message(&mine, "More").await.unwrap();
+    assert_eq!(last()["model"], "other-tutor");
+    h.set_session_settings(&mine, SessionSettings::default())
+        .await
+        .unwrap();
+    s.push("tutor", Reply::Text("Oui."));
+    h.send_learner_message(&mine, "And more").await.unwrap();
+    assert_eq!(last()["model"], "fake-tutor");
+
+    // A deleted session leaves nothing behind, and an unknown one gets none.
+    h.set_session_settings(&mine, own.clone()).await.unwrap();
+    h.delete_session(&mine).unwrap();
+    assert_eq!(h.session_settings(&mine), SessionSettings::default());
+    assert!(h.set_session_settings(&mine, own).await.is_err());
 }
 
 /// A valid ULID string for a hand-written legacy file.

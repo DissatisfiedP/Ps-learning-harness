@@ -18,7 +18,7 @@ This file fixes the interfaces.
 The data repo (`$LEARNING_HARNESS_REPO`, default `<app data dir>/repo`) is already a plain-file store of append-only
 op logs. Sync makes it a git repository with app-controlled merges, so one learner's devices stay consistent through
 any host. **Device-local state never syncs**: `settings.json`, the secrets (OS secure store, `secret-store.json`), `models-cache.json`,
-`workspace*.json`, `session-index.json`, `plugins/<id>/<sha256>/`, `page-images/`, staged images, and the reference
+`workspace*.json`, `session-settings.json`, `session-index.json`, `plugins/<id>/<sha256>/`, `page-images/`, staged images, and the reference
 libraries' device-local half (`<config>/library/<slug>/`: the copied originals and `local.json` with the source folder).
 
 **Reference libraries sync as text only** (architecture §4.27): `<repo>/library/<slug>/library.json` and

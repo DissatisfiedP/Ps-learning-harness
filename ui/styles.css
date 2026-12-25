@@ -1052,7 +1052,10 @@ dialog {
   color: var(--ink-3);
   max-inline-size: 64ch;
 }
-.role > .field { margin-block-start: var(--s3); }
+.model-fields > .field { margin-block-start: var(--s3); }
+/* A session's own settings: a box that turns one override on (sessionsettings.js). */
+.own-toggle { display: flex; align-items: center; gap: var(--s2); min-block-size: 32px; margin-block-start: var(--s3); cursor: pointer; }
+@media (pointer: coarse) { .own-toggle { min-block-size: 44px; } }
 .roles-optional { margin-block-start: var(--s6); }
 .roles-optional > summary, .provider details > summary, .provider-body details > summary {
   cursor: pointer; color: var(--ink-2); min-block-size: 24px;
@@ -1237,6 +1240,14 @@ dialog.proposals h2 { font: 600 var(--fs-h2)/1.3 var(--font-read); }
   font-size: 1.35rem; line-height: 1; color: var(--ink-2);
 }
 .composer-row .attach:hover:not(:disabled) { background: var(--raised); }
+/* Home's gear: the next session's own settings; the dot says some are changed. */
+.composer-row .gear { position: relative; display: inline-flex; align-items: center; justify-content: center; }
+.composer-row .gear.changed { color: var(--accent); border-color: var(--accent); }
+.composer-row .gear.changed::after {
+  content: ""; position: absolute; inset-block-start: 6px; inset-inline-end: 6px;
+  inline-size: 7px; block-size: 7px; border-radius: 50%; background: var(--accent);
+}
+@media (forced-colors: active) { .composer-row .gear.changed::after { forced-color-adjust: none; background: Highlight; } }
 .composer.dropping { outline: 2px dashed var(--accent); outline-offset: 4px; border-radius: var(--r); }
 .composer-attach { margin-block-end: var(--s2); }
 .chips { display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0; padding: 0; list-style: none; }
@@ -1755,8 +1766,9 @@ dialog.proposals h2 { font: 600 var(--fs-h2)/1.3 var(--font-read); }
 }
 :root[data-theme="dark"] { --pad-red: #F2837A; --pad-blue: #7DB0F5; }
 
-.pad-toggle { flex: none; }
-.pad-toggle svg { display: block; }
+.pad-toggle, .head-icon { flex: none; }
+.pad-toggle svg, .head-icon svg { display: block; }
+@media (pointer: coarse) { .head-icon { min-inline-size: 44px; } }
 .pad-toggle.active { color: var(--ink); background: var(--raised); }
 /* Docked: the lesson keeps the room to its left; overlay: the pad is the screen. */
 .conversation.pad-docked { padding-inline-end: var(--pad-w); }

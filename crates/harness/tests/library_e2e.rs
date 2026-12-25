@@ -80,7 +80,7 @@ async fn a_linked_library_reaches_the_tutor_prompt_and_tools() {
     // session is created.
     let sessions = h.list_sessions().unwrap().len();
     assert!(h
-        .start_teaching_with("Help", &[library_chip("gone", "Gone")])
+        .start_teaching_with("Help", &[library_chip("gone", "Gone")], Default::default())
         .await
         .is_err());
     assert_eq!(h.list_sessions().unwrap().len(), sessions);
@@ -105,6 +105,7 @@ async fn a_linked_library_reaches_the_tutor_prompt_and_tools() {
         .start_teaching_with(
             "Get me ready for the cloud exam",
             &[library_chip(&slug, "cloud-refs")],
+            Default::default(),
         )
         .await
         .unwrap()

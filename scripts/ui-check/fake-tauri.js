@@ -264,6 +264,11 @@
       return null;
     },
   };
+  // `&roles=1` (the `settings` case): model roles with a Tutor at `high`.
+  const roleFixture = new URLSearchParams(location.search).get('roles') === '1';
+  if (roleFixture) settings.roles.tutor = { provider: 'anthropic', model: 'big', effort: 'high' };
+  const ownSettings = new Map(); // session id -> its own settings
+  let startRefused = new URLSearchParams(location.search).get('startRefused') === '1';
   const appHandlers = {
     subscribe_events: () => null,
     list_sessions: () => [],
@@ -288,10 +293,30 @@
       return structuredClone(settings.video);
     },
     video_downloader: () => structuredClone(video.downloader),
-    list_models: ({ provider }) => [{ id: `${provider}-model`, name: `${provider} model` }],
+    // Two Anthropic-like models: efforts listed lowest first, no default; the
+    // small one has no `high`.
+    list_models: ({ provider }) => (roleFixture
+      ? [{ id: 'big', efforts: ['low', 'medium', 'high'] }, { id: 'other', efforts: ['low', 'medium', 'high'] }, { id: 'small', efforts: ['low', 'medium'] }]
+        .map((m) => ({ ...m, name: m.id, defaultEffort: null }))
+      : [{ id: `${provider}-model`, name: `${provider} model` }]),
     set_role_model: ({ role, choice }) => {
-      settings.roles[role] = choice;
+      if (choice) settings.roles[role] = choice;
+      else delete settings.roles[role];
       return null;
+    },
+    vision_capabilities: () => ({}),
+    session_settings: ({ sessionId }) => structuredClone(ownSettings.get(sessionId) ?? { roles: {} }),
+    set_session_settings: ({ sessionId, settings: own }) => {
+      ownSettings.set(sessionId, own);
+      return null;
+    },
+    // `&startRefused=1`: the core refuses to start, once.
+    start_teaching: ({ text }) => {
+      if (startRefused) {
+        startRefused = false;
+        throw new Error('the core said no');
+      }
+      return { id: 'N1', mode: 'learn', title: text, createdAt: at, updatedAt: at, readOnly: false };
     },
     set_writing_style: ({ value }) => {
       settings.writingStyle = value;
@@ -305,7 +330,10 @@
       };
     }),
     workbuddy_login_cancel: () => null,
-    list_roles: () => [],
+    list_roles: () => (roleFixture
+      ? [['tutor', 'Tutor'], ['planner', 'Planner'], ['reader', 'Reader']].map(([role, label]) => ({
+        role, label, weight: 'heavy', phrase: 'does things', guidance: 'Guidance.', minContext: null, visionRelevant: false }))
+      : []),
     role_usage: () => [],
     focus_dnd_support: () => null,
     // Practice reminders exist on phones only: `&reminders=1` is a phone.
@@ -652,7 +680,6 @@
       installOffers = installOffers.filter((o) => o.plugin !== plugin);
       return null;
     },
-    vision_capabilities: () => ({}),
     edit_plan: () => null,
     set_hunt: () => null,
     // The learner model: the chain rule is shaky (an open misconception),

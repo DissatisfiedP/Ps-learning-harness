@@ -24,7 +24,8 @@ use harness::providers::{ModelInfo, ProviderId};
 use harness::{
     AgentEvent, Coalescer, DictationChoice, DictationStart, Envelope, Harness, KnowledgeMap, Mode,
     ModelChoice, ModelRole, ProviderStatus, RemovedPlugin, RoleInfo, RoleTestResult,
-    RoleUsageEntry, Session, SessionState, SessionSummary, Settings, VideoDownloader, VideoRules,
+    RoleUsageEntry, Session, SessionSettings, SessionState, SessionSummary, Settings,
+    VideoDownloader, VideoRules,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::webview::{PermissionKind, PermissionResponse};
@@ -233,15 +234,21 @@ fn subscribe_events(events: State<'_, Events>, on_event: Channel) {
 
 // ---- Learn (agent runtime) ----------------------------------------------------
 
+/// `settings` are the new session's own, where it differs from Settings.
 #[tauri::command]
 async fn start_teaching(
     h: H<'_>,
     text: String,
     attachments: Option<Vec<harness::Attachment>>,
+    settings: Option<SessionSettings>,
 ) -> Result<SessionSummary> {
-    h.start_teaching_with(&text, attachments.as_deref().unwrap_or_default())
-        .await
-        .map_err(err)
+    h.start_teaching_with(
+        &text,
+        attachments.as_deref().unwrap_or_default(),
+        settings.unwrap_or_default(),
+    )
+    .await
+    .map_err(err)
 }
 
 #[tauri::command]
@@ -583,9 +590,14 @@ async fn mentions(
     blocking(&h, move |h| h.mentions(session_id.as_deref(), &query)).await
 }
 
+/// For an open session, or for a new one with the `settings` chosen on Home.
 #[tauri::command]
-fn vision_capabilities(h: H<'_>) -> harness::VisionCapabilities {
-    h.vision_capabilities()
+fn vision_capabilities(
+    h: H<'_>,
+    session_id: Option<String>,
+    settings: Option<SessionSettings>,
+) -> harness::VisionCapabilities {
+    h.vision_capabilities(session_id.as_deref(), settings.as_ref())
 }
 
 /// The UI's report of whether this screen has a scratch pad that can be
@@ -888,6 +900,23 @@ async fn set_starting_point(h: H<'_>, value: String) -> Result<()> {
 #[tauri::command]
 async fn set_writing_style(h: H<'_>, value: String) -> Result<()> {
     blocking(&h, move |h| h.save_writing_style(&value)).await
+}
+
+/// What one session does differently from Settings; empty when nothing.
+#[tauri::command]
+fn session_settings(h: H<'_>, session_id: String) -> SessionSettings {
+    h.session_settings(&session_id)
+}
+
+#[tauri::command]
+async fn set_session_settings(
+    h: H<'_>,
+    session_id: String,
+    settings: SessionSettings,
+) -> Result<()> {
+    h.set_session_settings(&session_id, settings)
+        .await
+        .map_err(err)
 }
 
 /// Saves the learner's limits on videos sent to be watched (docs/video.md)
@@ -1333,6 +1362,8 @@ pub fn run() {
             set_role_model,
             set_starting_point,
             set_writing_style,
+            session_settings,
+            set_session_settings,
             test_role,
             list_roles,
             role_usage,
