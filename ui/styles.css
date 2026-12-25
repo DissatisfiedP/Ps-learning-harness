@@ -142,7 +142,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 [hidden] { display: none !important; }
 :focus-visible { outline: var(--focus); outline-offset: 2px; }
-::selection { background: var(--select); color: var(--ink); }
+/* Not --select: that is a faint tint for chosen rows, near-black on the dark paper. */
+::selection { background: var(--accent); color: var(--on-accent); }
 input[type="radio"], input[type="checkbox"] { accent-color: var(--accent); inline-size: 1.05em; block-size: 1.05em; }
 p { margin: 0; }
 h1, h2, h3 { margin: 0; }
