@@ -1086,6 +1086,19 @@ async function map() {
   const unmoved = await page.evaluate(`${argsOf('place_node')}.length`);
   expect(unmoved === 1, 'Cancel places nothing');
 
+  // Delete asks first with focus on Cancel; confirming drops the idea and its link.
+  const askDelete = `(() => { const b = [...document.querySelectorAll('#map-page .map-a11y button')].find((x) => x.textContent === 'Delete “Factoring a trinomial”…'); b.focus(); b.click(); })()`;
+  await page.evaluate(askDelete);
+  const ask = await page.evaluate(`(() => { const d = document.querySelector('dialog.map-move'); return { help: d.querySelector('.help').textContent, focus: document.activeElement?.textContent }; })()`);
+  expect(ask.help.startsWith('Its 1 link goes with it.') && ask.focus === 'Cancel', `delete dialog: ${JSON.stringify(ask)}`);
+  await page.shot('map-delete-dialog');
+  await page.evaluate(`document.querySelector('dialog.map-move button[type="submit"]').click()`);
+  await until('the idea deleted and the map reloaded', () => page.evaluate(`(() => /Deleted “Factoring a trinomial”/.test(document.querySelector('#map-page .map-status')?.textContent ?? ''))()`));
+  const removed = await page.evaluate(argsOf('delete_node'));
+  expect(JSON.stringify(removed) === JSON.stringify([{ nodeId: 'factor' }]), `delete_node: ${JSON.stringify(removed)}`);
+  const gone = await page.evaluate(`![...document.querySelectorAll('#map-page .map-a11y label')].some((l) => l.textContent.includes('Factoring'))`);
+  expect(gone, 'the deleted idea is off the map');
+
   // The record's session link opens that session.
   await locate(page, 'chain', 'Chain rule');
   await page.evaluate(`document.querySelector('#map-page .map-card-origin-link').click()`);

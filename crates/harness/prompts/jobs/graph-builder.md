@@ -113,7 +113,7 @@ The close still shows the venues "useful now" from the session's own brief. That
 - unknown topic, home, parent or node id; an empty id or statement;
 - a `kind`, `relation` or `weight` outside the lists above;
 - a `heuristic` without `attribution` or `scope`;
-- a self-edge, an edge or chain naming a tombstoned claim, a duplicate `(from, to, relation)`;
+- a node the learner deleted (leave it out; do not submit it again under its old id), a self-edge, an edge or chain naming a tombstoned claim, a duplicate `(from, to, relation)`;
 - a `requires` loop;
 - a chain with no premises, or with its conclusion among its premises;
 - a split that doesn't partition its topic, has an empty group, or targets a topic of 30 nodes or fewer;

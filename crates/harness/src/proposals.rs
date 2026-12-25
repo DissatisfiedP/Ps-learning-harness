@@ -308,7 +308,9 @@ pub struct Review {
 
 pub fn review(repo: &Path) -> Result<Review, Error> {
     let map: KnowledgeMap = load(repo)?;
-    let proposals = proposals(repo);
+    let mut proposals = proposals(repo);
+    // A link to a deleted idea can no longer be accepted.
+    proposals.retain(|p| !map.is_tombstoned(&p.from) && !map.is_tombstoned(&p.to));
     let mut titles: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for p in &proposals {
         for id in [&p.from, &p.to] {

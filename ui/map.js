@@ -647,6 +647,63 @@ export function createMap(root, { onChange, onReviewDecided = null, onStartFront
     if (e.target === moveDialog) moveDialog.close();
   });
 
+  // ---- deleting an idea (a learner `tombstone`, final) --------------------
+
+  function openDelete(node) {
+    const opener = document.activeElement;
+    const head = h('div', 'proposals-head');
+    const title = h('h2', '', 'Delete an idea');
+    title.id = 'map-move-heading';
+    head.append(title);
+    const links = node.needs.length + node.leads.length + (contrastTitles.get(node.key)?.length ?? 0);
+    const form = h('form', 'map-move-form');
+    const stateLine = h('p', 'proposals-status');
+    stateLine.setAttribute('role', 'status');
+    const actions = h('div', 'proposals-foot');
+    const go = h('button', 'btn primary', 'Delete');
+    go.type = 'submit';
+    const cancel = h('button', 'btn text', 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => moveDialog.close());
+    actions.append(go, cancel);
+    form.append(
+      head,
+      h('p', 'proposals-intro', `Delete “${node.title}” from ${node.cluster.path}?`),
+      h(
+        'p',
+        'help',
+        `${links ? `Its ${plural(links, 'link')} ${links === 1 ? 'goes' : 'go'} with it. ` : ''}You can't undo this, and the graph builder won't add it back.`,
+      ),
+      actions,
+      stateLine,
+    );
+    let deleted = false;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      go.disabled = cancel.disabled = true;
+      stateLine.textContent = 'Deleting…';
+      try {
+        await call('delete_node', { nodeId: node.id });
+        deleted = true;
+        moveDialog.close();
+        await onReviewDecided?.();
+        // Appended: deleting the last idea leaves the empty-map line above.
+        status.append(h('p', 'map-status-text', `Deleted “${node.title}”.`));
+      } catch (err) {
+        go.disabled = cancel.disabled = false;
+        stateLine.textContent = `Couldn't delete it: ${message(err)}`;
+        stateLine.classList.add('danger');
+      }
+    });
+    moveDialog.onclose = () => {
+      moveDialog.replaceChildren();
+      if (!deleted && opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+    moveDialog.replaceChildren(form);
+    moveDialog.showModal();
+    cancel.focus({ preventScroll: true });
+  }
+
   /** The other topic a dragged idea is over (an open one with ideas), or null. */
   function dropTarget(w, n) {
     let best = null;
@@ -1668,6 +1725,10 @@ export function createMap(root, { onChange, onReviewDecided = null, onStartFront
     move.type = 'button';
     move.addEventListener('click', () => openMove(n));
     card.append(move);
+    const remove = h('button', 'map-card-move', 'Delete this idea…');
+    remove.type = 'button';
+    remove.addEventListener('click', () => openDelete(n));
+    card.append(remove);
   }
 
   function placeCard() {
@@ -2233,7 +2294,10 @@ export function createMap(root, { onChange, onReviewDecided = null, onStartFront
         const move = h('button', 'map-card-link', `Move “${n.title}” to another topic…`);
         move.type = 'button';
         move.addEventListener('click', () => openMove(n));
-        links.append(origin, move);
+        const remove = h('button', 'map-card-link', `Delete “${n.title}”…`);
+        remove.type = 'button';
+        remove.addEventListener('click', () => openDelete(n));
+        links.append(origin, move, remove);
         fs.append(label, desc, links);
         entries.set(n.key, { input, node: n });
       }

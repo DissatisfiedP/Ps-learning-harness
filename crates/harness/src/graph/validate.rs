@@ -235,6 +235,12 @@ pub fn check(
         if !submitted_nodes.insert(id.to_owned()) {
             problems.push(format!("node `{id}` is submitted twice"));
         }
+        if map.is_tombstoned(id) {
+            problems.push(format!(
+                "node `{id}` was deleted by the learner: leave it out"
+            ));
+            continue;
+        }
         if n.statement.trim().is_empty() {
             problems.push(format!("node `{id}` has an empty `statement`"));
         }

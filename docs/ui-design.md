@@ -1467,6 +1467,13 @@ the learner overrides it (architecture §4.5 "learner-overridable"):
   reloads and the status line reads "Moved “Quadratic formula” to Mathematics › Calculus › Limits
   and continuity."
 
+**Deleting an idea.** The card's **"Delete this idea…"** and the hidden list's per-idea button
+`Delete “⟨title⟩”…` open a confirmation naming the idea, its topic and how many links go with it;
+focus starts on **Cancel**. **Delete** calls `delete_node({ nodeId })`, which appends one
+`tombstone` op. The idea, its edges and the chains that lean on it leave the graph for good: no
+later op brings that id back, and the builder is refused if it submits it again. A topic left
+without ideas is no longer drawn.
+
 **Where an idea came from (built 2026-11-12).** The card ends with a `Where this came from` section
 (architecture §4.4), filled from `node_provenance({ nodeId })` the first time the card shows that
 idea in a visit: every op that created, updated, moved, split or merged it, oldest first, in words —
@@ -2293,7 +2300,7 @@ Nothing in this table scrolls, moves focus or animates.
    - plugin views (§7.2.15): `plugin_view({ pluginId })`, `plugin_view_url({ pluginId })`, `plugin_view_call({ pluginId, function, args })`, `view_state({ sessionId, artifactId, summary })`, and the shell's `pluginview` URI scheme that serves the view document (§7.2.17);
    - plugins and registries (§7.2.16, §7.2.18, §7.5.1): `plugins()`, `set_plugin_enabled({ id, enabled })`, `install_plugin({ registry, id, version })`, `add_folder_plugin({ path })`, `remove_plugin({ id })`, `missing_locked()`, `registries()`, `add_registry({ name, url })`, `remove_registry({ url })`, `refresh_registries()`, `registry_catalog()`, `install_candidate({ id })`;
    - sync (§7.1, §7.5.2): `sync_status()`, `set_sync({ remote, token, branch })`, `set_webdav({ url, username, password })`, `sync_now()`, `acknowledge_conflicts()`, `sync_if_changed()`, shapes in `docs/sync-build.md`;
-   - the Map's graph edits (§7.6, built 2026-11-12): `graph_splits() -> [{ topic, groups: [{ title, nodeIds, why? }] }]` (recomputes `graph/splits.proposed.json`), `decide_splits({ accept: topic[], dismiss: topic[], titles?: { topic: name[] } }) -> { accepted, dismissed, remaining }`, `place_node({ nodeId, home }) -> { nodeId, from, to }` (one learner `place` op) and `node_provenance({ nodeId }) -> { nodeId, title, aliases, events: [{ at, kind: created | updated | placed | split | merged, nodeId, provenance?, home?, by?, group?, other?, otherTitle?, sessionTitle? }] }`;
+   - the Map's graph edits (§7.6, built 2026-11-12): `graph_splits() -> [{ topic, groups: [{ title, nodeIds, why? }] }]` (recomputes `graph/splits.proposed.json`), `decide_splits({ accept: topic[], dismiss: topic[], titles?: { topic: name[] } }) -> { accepted, dismissed, remaining }`, `place_node({ nodeId, home }) -> { nodeId, from, to }` (one learner `place` op), `delete_node({ nodeId }) -> null` (one `tombstone` op) and `node_provenance({ nodeId }) -> { nodeId, title, aliases, events: [{ at, kind: created | updated | placed | split | merged, nodeId, provenance?, home?, by?, group?, other?, otherTitle?, sessionTitle? }] }`;
    - the debrief list (§7.7.4): the `debrief` op `{ op: "debrief", opId, at, huntId, claims }` in the op log and the `op` event — no command.
 
    Nothing else in Rust changes for the UI.

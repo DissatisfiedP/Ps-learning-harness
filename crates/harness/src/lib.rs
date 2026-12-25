@@ -627,6 +627,12 @@ impl Harness {
         graph::place_node(&self.repo, node_id, home)
     }
 
+    /// The learner deleted an idea on the Map: one `tombstone` op, final. Its
+    /// links go with it.
+    pub fn delete_node(&self, node_id: &str) -> Result<(), Error> {
+        graph::delete_node(&self.repo, node_id)
+    }
+
     /// Where an idea came from, for the Map's card (architecture §4.4): every
     /// op that created, updated, moved, split or merged it, with the title of
     /// each session its provenance names (when the session still exists).

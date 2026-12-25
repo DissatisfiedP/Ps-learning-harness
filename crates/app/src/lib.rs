@@ -209,6 +209,12 @@ async fn place_node(h: H<'_>, node_id: String, home: String) -> Result<harness::
     blocking(&h, move |h| h.place_node(&node_id, &home)).await
 }
 
+/// The learner deleted an idea on the Map (a `tombstone` op).
+#[tauri::command]
+async fn delete_node(h: H<'_>, node_id: String) -> Result<()> {
+    blocking(&h, move |h| h.delete_node(&node_id)).await
+}
+
 /// Where an idea came from, for the Map's card.
 #[tauri::command]
 async fn node_provenance(
@@ -1284,6 +1290,7 @@ pub fn run() {
             graph_splits,
             decide_splits,
             place_node,
+            delete_node,
             node_provenance,
             subscribe_events,
             start_teaching,

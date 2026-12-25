@@ -211,7 +211,8 @@ pub enum GraphOp {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         statement: String,
     },
-    /// The claim was wrong or merged away; readers ignore it and its edges.
+    /// The learner deleted the claim: readers ignore it and its edges, and no
+    /// later op brings it back.
     Tombstone {
         op_id: String,
         at: String,
@@ -640,7 +641,6 @@ struct NodeRow {
     node: KnowledgeNode,
     order: usize,
     learner_home: bool,
-    tombstoned: bool,
 }
 
 fn find_alias(alias: &HashMap<String, String>, id: &str) -> String {
@@ -712,8 +712,6 @@ pub fn fold(ops: &[GraphOp]) -> KnowledgeMap {
                 missed,
                 ..
             } => {
-                // A node op is the claim living again after a tombstone.
-                dead.remove(node_id);
                 match node_at.get(node_id) {
                     Some(&i) => {
                         let row = &mut rows[i];
@@ -740,8 +738,6 @@ pub fn fold(ops: &[GraphOp]) -> KnowledgeMap {
                         if let Some(m) = missed {
                             row.node.missed = *m;
                         }
-                        // A node op is the claim living again after a tombstone.
-                        row.tombstoned = false;
                     }
                     None => {
                         let title = title
@@ -768,7 +764,6 @@ pub fn fold(ops: &[GraphOp]) -> KnowledgeMap {
                             node,
                             order: rows.len(),
                             learner_home: false,
-                            tombstoned: false,
                         });
                     }
                 }
@@ -849,9 +844,6 @@ pub fn fold(ops: &[GraphOp]) -> KnowledgeMap {
             }
             GraphOp::Tombstone { node_id, .. } => {
                 dead.insert(node_id.clone());
-                if let Some(&i) = node_at.get(node_id) {
-                    rows[i].tombstoned = true;
-                }
             }
             GraphOp::Split { topic, groups, .. } => {
                 if !topic_at.contains_key(topic) {
@@ -939,7 +931,7 @@ pub fn fold(ops: &[GraphOp]) -> KnowledgeMap {
     let mut tombstones: HashSet<String> = dead.clone();
     for row in &rows {
         let canon = find_alias(&alias, &row.node.id);
-        if row.tombstoned {
+        if dead.contains(&row.node.id) {
             tombstones.insert(canon);
             continue;
         }
@@ -962,6 +954,13 @@ pub fn fold(ops: &[GraphOp]) -> KnowledgeMap {
         }
     }
     nodes.retain(|n| !tombstones.contains(&n.id));
+    // Every id folded into a deleted claim is deleted with it.
+    let folded: Vec<String> = alias
+        .iter()
+        .filter(|(_, into)| tombstones.contains(*into))
+        .map(|(id, _)| id.clone())
+        .collect();
+    tombstones.extend(folded);
 
     // The index is derived from what survived: aliases, tombstones, homes.
     let live: HashSet<String> = nodes.iter().map(|n| n.id.clone()).collect();
@@ -1720,6 +1719,23 @@ pub fn place_node(repo: &Path, node_id: &str, home: &str) -> Result<Placed, Erro
     Ok(placed)
 }
 
+/// The learner deleted an idea on the Map: one `tombstone` op. Its edges and
+/// the chains that lean on it go with it, and nothing brings it back. An alias
+/// deletes the node it folds into.
+pub fn delete_node(repo: &Path, node_id: &str) -> Result<(), Error> {
+    let node_id = node_id.trim();
+    let map = crate::knowledge::load(repo)?;
+    let Some(node) = map.node(node_id) else {
+        return Err(Error::Invalid(format!(
+            "there is no idea `{node_id}` on the map"
+        )));
+    };
+    append(
+        repo,
+        &[GraphOp::tombstone(&node.id, "deleted by the learner")],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1822,7 +1838,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tombstone_hides_the_node_and_its_edges_until_a_later_node_op() {
+    fn a_tombstone_hides_the_node_and_its_edges_for_good() {
         let mut ops = base();
         ops.push(GraphOp::edge("a", "b", "requires", None, None, None));
         ops.push(GraphOp::tombstone("a", "wrong"));
@@ -1830,9 +1846,8 @@ mod tests {
         assert_eq!(map.nodes.len(), 2);
         assert!(map.is_tombstoned("a"));
         assert!(map.edges.is_empty(), "its edges go with it");
-        assert!(!map.index.tombstoned.is_empty());
 
-        // A later node op is the claim living again.
+        // A later node op (another device, a re-run import) does not revive it.
         ops.push(GraphOp::node(
             "a",
             Some("A"),
@@ -1842,9 +1857,30 @@ mod tests {
             None,
         ));
         let map = fold(&ops);
-        assert_eq!(map.nodes.len(), 3);
-        assert!(!map.is_tombstoned("a"));
-        assert_eq!(map.edges.len(), 1);
+        assert_eq!(map.nodes.len(), 2);
+        assert!(map.is_tombstoned("a"));
+        assert!(map.edges.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_merged_idea_by_an_alias_removes_it_under_every_id() {
+        let repo = temp("delete");
+        append(&repo, &base()).unwrap();
+        append(
+            &repo,
+            &[
+                GraphOp::node("a2", Some("A again"), "a holds", Kind::Fact, "t", None),
+                GraphOp::same_as("a", "a2"),
+            ],
+        )
+        .unwrap();
+
+        delete_node(&repo, "a2").unwrap();
+        let map = crate::knowledge::load(&repo).unwrap();
+        assert_eq!(map.nodes.len(), 2);
+        assert!(map.is_tombstoned("a") && map.is_tombstoned("a2"));
+        assert!(delete_node(&repo, "a").is_err(), "already gone");
+        assert!(delete_node(&repo, "nope").is_err());
     }
 
     #[test]

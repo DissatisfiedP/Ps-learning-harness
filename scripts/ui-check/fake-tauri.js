@@ -387,8 +387,8 @@
   // cases: a small knowledge graph with one topic-split proposal, and one
   // Learn session in Teach whose hunt came back and was debriefed. The graph
   // commands change it the way the backend would (`decide_splits` adds the
-  // child topics and moves the ideas, `place_node` moves one), so the Map's
-  // reload shows the result.
+  // child topics and moves the ideas, `place_node` moves one, `delete_node`
+  // drops one and its edges), so the Map's reload shows the result.
   const learnFixture = new URLSearchParams(location.search).get('fixture') === 'learn';
   const at = '2026-11-03T10:00:00.000Z';
   const graph = {
@@ -694,6 +694,12 @@
       n.home = home;
       placed.push({ nodeId, home, at: new Date().toISOString() });
       return { nodeId, from, to: home };
+    },
+    delete_node: ({ nodeId }) => {
+      if (!graph.nodes.some((x) => x.id === nodeId)) throw new Error(`there is no idea \`${nodeId}\` on the map`);
+      graph.nodes = graph.nodes.filter((x) => x.id !== nodeId);
+      graph.edges = graph.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
+      return null;
     },
     node_provenance: ({ nodeId }) => {
       const n = graph.nodes.find((x) => x.id === nodeId);
