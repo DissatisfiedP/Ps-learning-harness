@@ -1439,7 +1439,7 @@ pub(crate) fn conclusion_from(
     // that carried a picture, one mark per committed criterion, and the
     // verdict those marks give. Giving up or skipping needs none of it.
     let draw = r.is_draw();
-    if !draw && args.get("criteria").is_some_and(|c| !c.is_null()) {
+    if !draw && crate::drawing::brings_criteria(args) {
         return Err("only a draw problem is concluded with `criteria`: leave it out".into());
     }
     let judged = matches!(

@@ -102,6 +102,13 @@ pub fn rubric_from(args: &Value) -> Result<Vec<Criterion>, String> {
     Ok(out)
 }
 
+/// Whether a grading call brings `criteria`. An empty list brings none:
+/// some models send one for every field a schema lists.
+pub fn brings_criteria(args: &Value) -> bool {
+    args.get("criteria")
+        .is_some_and(|c| !c.is_null() && c.as_array().is_none_or(|a| !a.is_empty()))
+}
+
 /// The marks of a grading call: `args.criteria`, exactly one entry
 /// `{ id, mark, seen }` per committed criterion. Returned in rubric order.
 pub fn marks_from(args: &Value, rubric: &[Criterion]) -> Result<Vec<CriterionMark>, String> {

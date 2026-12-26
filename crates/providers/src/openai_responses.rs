@@ -35,8 +35,10 @@ pub(crate) fn body(req: &ChatRequest) -> Value {
     body
 }
 
+/// `strict` is explicit: left out, Responses rewrites the schema into strict
+/// mode where it can, which makes every optional argument required.
 fn replay_tool(t: &ToolSpec) -> Value {
-    json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema })
+    json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema, "strict": false })
 }
 
 /// Each message expands into one or more Responses `input` items. Text and

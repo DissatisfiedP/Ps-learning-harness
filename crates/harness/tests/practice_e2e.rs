@@ -293,7 +293,7 @@ async fn a_stream_runs_from_selection_to_outcome_to_the_next_problem() {
             Reply::Text("Re-read what the 12 V has to cover."),
             conclude(
                 "c2",
-                json!({ "verdict": "correct", "hintRung": 1, "note": "needed a nudge to see the split" }),
+                json!({ "verdict": "correct", "hintRung": 1, "note": "needed a nudge to see the split", "criteria": [] }),
             ),
             Reply::Text("Correct. Splitting the supply was the key step."),
             call(

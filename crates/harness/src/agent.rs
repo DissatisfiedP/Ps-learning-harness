@@ -1372,7 +1372,7 @@ impl Harness {
                 }
                 Err(why) => return Ok(refuse(name, why)),
             }
-        } else if args.get("criteria").is_some_and(|c| !c.is_null()) {
+        } else if crate::drawing::brings_criteria(args) {
             return Ok(refuse(
                 name,
                 "only a drawing question is graded by criteria: leave `criteria` out",

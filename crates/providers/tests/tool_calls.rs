@@ -352,6 +352,7 @@ async fn responses_replay_shape_and_native_reasoning() {
     // tools use top-level name/parameters.
     assert_eq!(body["tools"][0]["type"], "function");
     assert_eq!(body["tools"][0]["name"], "ping");
+    assert_eq!(body["tools"][0]["strict"], false);
 }
 
 // ---------------------------------------------------------------------------

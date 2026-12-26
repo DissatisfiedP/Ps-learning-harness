@@ -530,7 +530,8 @@ async fn a_known_section_closes_on_one_check_at_its_target_level() {
             vec![(
                 "v1",
                 "verdict_record",
-                json!({ "questionId": "q1", "verdict": "correct", "note": "exact" }),
+                // Empty optional fields, as a strict-schema model sends them.
+                json!({ "questionId": "q1", "verdict": "correct", "note": "exact", "misconception": "", "criteria": [] }),
             )],
         ),
     );

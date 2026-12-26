@@ -58,8 +58,29 @@ pub fn which(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).find_map(|dir| {
         exts.iter()
             .map(|ext| dir.join(format!("{name}{ext}")))
-            .find(|p| is_executable(p))
+            .find(|p| is_executable(p) && !(cfg!(windows) && is_dead_store_alias(p)))
     })
+}
+
+/// Windows puts `python.exe` and `python3.exe` App Execution Aliases in
+/// `WindowsApps` that only advertise the Microsoft Store until Python is
+/// installed from it. They are on `PATH` but run nothing. A Python that was
+/// installed from the Store answers `--version` from the same place.
+fn is_dead_store_alias(p: &Path) -> bool {
+    let is_python = p
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("python") || s.eq_ignore_ascii_case("python3"));
+    let in_alias_dir = p
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|d| d.eq_ignore_ascii_case("WindowsApps"));
+    is_python
+        && in_alias_dir
+        && !Command::new(p)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success())
 }
 
 #[cfg(unix)]
@@ -710,6 +731,24 @@ mod tests {
         let out = run(&Spec::new(sh()).args(["-c", "pwd"]), &[("a.txt", "x")], "").unwrap();
         let dir = PathBuf::from(out.stdout.trim());
         assert!(!dir.exists(), "{dir:?} left behind");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_alias_that_runs_nothing_is_not_python() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("lh-alias").unwrap();
+        let apps = temp.path().join("WindowsApps");
+        std::fs::create_dir(&apps).unwrap();
+        let script = |name: &str, code: u8| {
+            let p = apps.join(name);
+            std::fs::write(&p, format!("#!{}\nexit {code}\n", sh().display())).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        assert!(is_dead_store_alias(&script("python3", 49)));
+        assert!(!is_dead_store_alias(&script("python", 0)));
+        assert!(!is_dead_store_alias(&script("node", 1)));
     }
 
     #[test]
